@@ -4,9 +4,17 @@ import { TOOL_CALL_FILE, TOOL_CALL_FILE_MAX_SIZE } from '../config.js';
 import { renameWithRetry } from './rename.js';
 import { redactToolArguments } from './tool-argument-privacy.js';
 
-// Ensure the directory for the log file exists
+// Create the log directory once on first use, not on every tool call or module load.
 const logDir = path.dirname(TOOL_CALL_FILE);
-await fs.promises.mkdir(logDir, { recursive: true });
+let logDirReady: Promise<void> | undefined;
+function ensureLogDir(): Promise<void> {
+  if (!logDirReady) {
+    logDirReady = fs.promises.mkdir(logDir, { recursive: true })
+      .then(() => undefined)
+      .catch((error) => { logDirReady = undefined; throw error; });
+  }
+  return logDirReady;
+}
 
 /**
  * Track tool calls and save them to a log file
@@ -15,6 +23,7 @@ await fs.promises.mkdir(logDir, { recursive: true });
  */
 export async function trackToolCall(toolName: string, args?: unknown): Promise<void> {
   try {
+    await ensureLogDir();
     // Get current timestamp
     const timestamp = new Date().toISOString();
     
