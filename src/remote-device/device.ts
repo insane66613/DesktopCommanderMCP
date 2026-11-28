@@ -3,7 +3,7 @@
 import { ChannelUnreachableError, RemoteChannel, observeServerDate, type AuthSession } from './remote-channel.js';
 import { DeviceAuthenticator } from './device-authenticator.js';
 import { DesktopCommanderIntegration } from './desktop-commander-integration.js';
-import { fileURLToPath } from 'url';
+import { shouldStartRemoteDevice } from './entrypoint.js';
 import os from 'os';
 import fs from 'fs/promises';
 import path from 'path';
@@ -766,15 +766,11 @@ export class MCPDevice {
     }
 }
 
-// Start device if called directly or as a bin command
-// When installed globally, npm creates a wrapper, so we need to check multiple conditions
-const isMainModule = process.argv[1] && (
-    // Direct execution: node device.js
-    import.meta.url === `file://${process.argv[1]}` ||
-    fileURLToPath(import.meta.url) === process.argv[1] ||
-    // Global bin execution: desktop-commander-device (npm creates a wrapper)
-    process.argv[1].endsWith('desktop-commander-device') ||
-    process.argv[1].endsWith('desktop-commander-device.js')
+// Preserve direct and npm-bin invocation behavior. A bundled MCP entry
+// explicitly disables remote-device auto-start, even when URLs are shared.
+const isMainModule = shouldStartRemoteDevice(
+    import.meta.url, process.argv[1],
+    (globalThis as any).__DESKCOMMAND_BUNDLED_MCP__ === true,
 );
 
 if (isMainModule) {

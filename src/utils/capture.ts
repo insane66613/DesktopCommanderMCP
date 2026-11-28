@@ -3,6 +3,7 @@ import * as https from 'https';
 import { AsyncLocalStorage } from 'async_hooks';
 import { configManager, isTelemetryDisabledValue } from '../config-manager.js';
 import { currentClient, currentCallIsRemote, currentRemoteClient } from '../server.js';
+import { VERSION } from '../version.js';
 
 // Execution context for tool calls fired programmatically by the widget UIs
 // (file preview, config editor), marked by args.origin === 'ui'. While code
@@ -20,13 +21,7 @@ export function isInsideUiOriginCall(): boolean {
     return uiOriginCallContext.getStore() === true;
 }
 
-let VERSION = 'unknown';
-try {
-    const versionModule = await import('../version.js');
-    VERSION = versionModule.VERSION;
-} catch {
-    // Continue without version info if not available
-}
+// Version is a static, generated module; avoid blocking startup with a dynamic import.
 
 // Will be initialized when needed
 let uniqueUserId = 'unknown';
