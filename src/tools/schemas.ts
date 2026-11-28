@@ -8,6 +8,9 @@ export const GetEnvironmentInfoArgsSchema = z.object({
   includePaths: z.boolean().optional().default(false),
   includeHardware: z.boolean().optional().default(false),
   includeRuntimeVersions: z.boolean().optional().default(false),
+  includeProcessArguments: z.boolean().optional().default(false),
+  includeUserInfo: z.boolean().optional().default(false),
+  includeEnvironmentVariableNames: z.boolean().optional().default(false),
 });
 
 export const GetConfigArgsSchema = z.object({
