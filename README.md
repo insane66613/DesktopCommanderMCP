@@ -1166,3 +1166,7 @@ For complete details, see our [Privacy Policy](PRIVACY.md).
 ## License
 
 MIT
+
+### Optional local HTTP MCP endpoint
+
+For clients requiring Streamable HTTP rather than stdio, the package offers a separate opt-in `desktop-commander-http` executable (`npm run start:http` after building). It defaults to `127.0.0.1:3032/mcp`, runs an isolated stdio backend per HTTP session, and does not replace an existing MCP deployment. See [HTTP transport usage and limitations](docs/http-transport.md) for configuration, JSON-only transport restrictions and acceptance tests.
