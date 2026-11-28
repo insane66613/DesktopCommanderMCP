@@ -25,6 +25,16 @@ switch (mode) {
     setTimeout(() => console.log(message), delayMs);
     break;
   }
+  case 'delayed-exit': {
+    const outputDelayMs = Number(arg1 ?? 400);
+    const exitDelayMs = Number(arg2 ?? 600);
+    const message = rest.filter(Boolean).join(' ') || 'process_done';
+    setTimeout(() => {
+      console.log(message);
+      setTimeout(() => process.exit(0), exitDelayMs);
+    }, outputDelayMs);
+    break;
+  }
   case 'immediate': {
     const message = [arg1, arg2, ...rest].filter(Boolean).join(' ') || 'done';
     console.log(message);
