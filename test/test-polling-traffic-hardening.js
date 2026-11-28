@@ -122,14 +122,15 @@ async function testNewOutputBypassesReceiptImmediately() {
 }
 
 /**
- * Test 3: Process termination immediately returns exitCode.
+ * Test 3: Child output is immediate, and exitCode follows within a bound.
  */
-async function testProcessTerminationReturnsExitCodeImmediately() {
-  console.log('📋 Test 3: Process termination immediately returns exitCode...');
+async function testProcessOutputPrecedesBoundedExit() {
+  console.log('📋 Test 3: Early output and bounded process completion...');
   clearPollingState();
 
-  // Waits 400ms, prints 'process_done', then exits
-  const pid = await launchProcess('delayed 400 process_done');
+  // Prints after 400ms but deliberately stays alive 600ms afterward.
+  // A broken implementation that buffers output until exit must fail here.
+  const pid = await launchProcess('delayed-exit 400 600 process_done');
 
   try {
     // Establish consecutive empty state
@@ -137,20 +138,50 @@ async function testProcessTerminationReturnsExitCodeImmediately() {
     const receipt = await readProcessOutput({ pid, offset: 0, timeout_ms: 50 });
     assert.strictEqual(receipt.content[0].text, 'No new output. Process running.');
 
-    // Wait for process exit (timeout up to 1500ms)
-    const exitResult = await readProcessOutput({ pid, offset: 0, timeout_ms: 1500 });
-    assert(!exitResult.isError, 'Read after exit should succeed');
-    assert.strictEqual(exitResult.structuredContent.isFinished, true);
+    // Child output may arrive before Node emits its distinct 'exit' and 'close'
+    // events. Keep output responsive, then verify completion within a bound.
+    const deadline = Date.now() + 3000;
+    // Keep an independent referenced watchdog so an unref'ed internal poll
+    // cannot let Node exit while the test's promise remains unsettled.
+    const readBounded = async timeoutMs => {
+      let watchdog;
+      try {
+        return await Promise.race([
+          readProcessOutput({ pid, offset: 0, timeout_ms: timeoutMs }),
+          new Promise((_, reject) => {
+            watchdog = setTimeout(() => reject(new Error('Polling read unresolved')), timeoutMs + 1000);
+          }),
+        ]);
+      } finally {
+        clearTimeout(watchdog);
+      }
+    };
+    let exitResult = await readBounded(1500);
+    const observed = [exitResult.content[0].text];
+    assert(!exitResult.isError, 'Read after process output should succeed');
+    assert.match(exitResult.content[0].text, /process_done/,
+      'stdout must be delivered while the fixture still runs');
+    assert.strictEqual(exitResult.structuredContent.isFinished, false,
+      'stdout delivery must not falsely report process completion');
+    assert.strictEqual(exitResult.structuredContent.exitCode, null);
+    while (!exitResult.structuredContent.isFinished && Date.now() < deadline) {
+      exitResult = await readBounded(Math.max(50, Math.min(500, deadline - Date.now())));
+      assert(!exitResult.isError, 'Follow-up completion read should succeed');
+      observed.push(exitResult.content[0].text);
+    }
+    assert.match(observed.join('\n'), /process_done/,
+      'process output must be returned before or with completion');
+    assert.strictEqual(exitResult.structuredContent.isFinished, true,
+      'a successful process must become complete within 3 seconds');
     assert.strictEqual(exitResult.structuredContent.exitCode, 0);
     assert.match(exitResult.content[0].text, /Process completed with exit code 0/);
-    assert.notStrictEqual(exitResult.content[0].text, 'No new output. Process running.');
 
     // Subsequent read on completed process also returns complete state
     const afterExit = await readProcessOutput({ pid, offset: 0, timeout_ms: 50 });
     assert.strictEqual(afterExit.structuredContent.isFinished, true);
     assert.strictEqual(afterExit.structuredContent.exitCode, 0);
 
-    console.log('✅ Test 3 passed: Process termination immediately returns exitCode');
+    console.log('✅ Test 3 passed: Output precedes bounded process completion');
   } finally {
     terminalManager.forceTerminate(pid);
   }
@@ -291,7 +322,7 @@ async function runTests() {
   try {
     await testConsecutiveEmptyPollsReturnLightweightReceipt();
     await testNewOutputBypassesReceiptImmediately();
-    await testProcessTerminationReturnsExitCodeImmediately();
+    await testProcessOutputPrecedesBoundedExit();
     await testOffsetZeroNeverReplaysStaleOutput();
     await testConcurrentInFlightRequestsCoalesceSafely();
     await testTemporalWindowReset();
