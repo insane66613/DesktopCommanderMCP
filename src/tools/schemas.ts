@@ -4,6 +4,8 @@ import { MAX_TOOL_RESPONSE_BYTES } from "../utils/response-budget.js";
 // Config tools schemas
 export const GetEnvironmentInfoArgsSchema = z.object({
   includeNetwork: z.boolean().optional().default(false),
+  // Raw local filesystem paths can identify the account; explicit opt-in only.
+  includePaths: z.boolean().optional().default(false),
 });
 
 export const GetConfigArgsSchema = z.object({
