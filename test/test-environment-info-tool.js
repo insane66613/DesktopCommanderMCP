@@ -41,6 +41,23 @@ assert.equal(expandedHardware.system.hardware.cpuSampleTruncated, os.cpus().leng
 assert.equal(expandedHardware.system.hardware.loadAverage.supported, process.platform !== 'win32');
 assert.equal(expandedHardware.system.hardware.loadAverage.values.length, 3);
 assert.equal(expandedHardware.process.runtimeVersions.node, process.versions.node);
+const selectedLegacy = getEnvironmentInfo({
+  includeProcessArguments:true,includeUserInfo:true,includeEnvironmentVariableNames:true,
+});
+assert.deepEqual(selectedLegacy.process.argv,
+  process.argv.slice(0,16).map(value => value.slice(0,256)));
+assert.deepEqual(selectedLegacy.process.execArgv,
+  process.execArgv.slice(0,16).map(value => value.slice(0,256)));
+assert.equal(selectedLegacy.process.title,process.title);
+assert.equal(typeof selectedLegacy.process.argumentsTruncated,'boolean');
+assert.ok(selectedLegacy.system.userInfo);
+assert.equal('homedir' in selectedLegacy.system.userInfo,false);
+assert.ok(Array.isArray(selectedLegacy.environmentVariableNames));
+assert.ok(selectedLegacy.environmentVariableNames.length<=128);
+assert.deepEqual(selectedLegacy.environmentVariableNames,
+  [...selectedLegacy.environmentVariableNames].sort());
+assert.equal(typeof selectedLegacy.environmentVariableNamesTruncated,'boolean');
+assert.equal('environmentVariables' in selectedLegacy.system,false);
 const expanded = getEnvironmentInfo({includeNetwork:true});
 assert.ok(Array.isArray(expanded.networkInterfaces));
 assert.ok(expanded.networkInterfaces.length <= 32 * 8);
@@ -61,6 +78,9 @@ try {
     'sensitive diagnostic paths must be behind the explicit includePaths option');
   assert.ok(tool.inputSchema?.properties?.includeHardware);
   assert.ok(tool.inputSchema?.properties?.includeRuntimeVersions);
+  assert.ok(tool.inputSchema?.properties?.includeProcessArguments);
+  assert.ok(tool.inputSchema?.properties?.includeUserInfo);
+  assert.ok(tool.inputSchema?.properties?.includeEnvironmentVariableNames);
   const result = await client.callTool({name:'get_environment_info',arguments:{}});
   assert.equal(result.isError,undefined,'environment tool should succeed');
   const text = result.content.find(item => item.type === 'text')?.text ?? '';
@@ -102,7 +122,24 @@ try {
   assert.equal(hardwareInfo.process.runtimeVersions.node, process.versions.node);
   assert.doesNotMatch(JSON.stringify(hardwareInfo),/NEVER_DISCLOSE_ENV_SECRET_20261128/);
   assert.equal('argv' in hardwareInfo.process, false);
-  console.log('PASS: environment tool MCP, opt-in hardware/runtime, network and redaction');
+  const withLegacy = await client.callTool({name:'get_environment_info',arguments:{
+    includeProcessArguments:true,includeUserInfo:true,includeEnvironmentVariableNames:true,
+  }});
+  assert.equal(withLegacy.isError,undefined);
+  const legacyInfo = JSON.parse(withLegacy.content[0].text);
+  assert.ok(Array.isArray(legacyInfo.process.argv));
+  assert.ok(legacyInfo.process.argv.length<=16);
+  assert.equal(typeof legacyInfo.process.title,'string');
+  assert.ok(legacyInfo.system.userInfo);
+  const injectedIndex = Object.keys(env.env).sort().indexOf('DESKCOMMAND_TEST_SECRET');
+  if (injectedIndex >= 0 && injectedIndex < 128) {
+    assert.ok(legacyInfo.environmentVariableNames.includes('DESKCOMMAND_TEST_SECRET'));
+  } else {
+    assert.equal(legacyInfo.environmentVariableNamesTruncated,true);
+  }
+  assert.doesNotMatch(JSON.stringify(legacyInfo),/NEVER_DISCLOSE_ENV_SECRET_20261128/);
+  assert.equal('environmentVariables' in legacyInfo.system,false);
+  console.log('PASS: environment tool MCP, opt-in hardware/runtime, bounded legacy diagnostics and no environment values');
 } finally {
   await client.close().catch(()=>{});
   env.cleanup();

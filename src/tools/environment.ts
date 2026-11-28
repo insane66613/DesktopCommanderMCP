@@ -1,17 +1,37 @@
 import os from 'node:os';
 
-/** Runtime diagnostics only; never return process.env or command arguments. */
+/** Bounded, opt-in process diagnostics; environment values are never included. */
 export interface EnvironmentInfoOptions {
   includeNetwork?: boolean;
   includePaths?: boolean;
   includeHardware?: boolean;
   includeRuntimeVersions?: boolean;
+  includeProcessArguments?: boolean;
+  includeUserInfo?: boolean;
+  includeEnvironmentVariableNames?: boolean;
 }
 
 export function getEnvironmentInfo(options: EnvironmentInfoOptions = {}) {
+  const boundArgs = (values: string[]) => ({
+    values: values.slice(0, 16).map(value => value.slice(0, 256)),
+    truncated: values.length > 16 || values.some(value => value.length > 256),
+  });
   const memory = process.memoryUsage();
   const cpus = os.cpus();
   const regional = Intl.DateTimeFormat().resolvedOptions();
+  const variableKeys = options.includeEnvironmentVariableNames ? Object.keys(process.env).sort() : null;
+  const processArguments = options.includeProcessArguments ? {
+    argv: boundArgs(process.argv), execArgv: boundArgs(process.execArgv),
+  } : null;
+  let optionalUserInfo: { username: string; uid: number; gid: number; shell: string | null } | { available: false } | null = null;
+  if (options.includeUserInfo) {
+    try {
+      const user = os.userInfo();
+      optionalUserInfo = { username: user.username, uid: user.uid, gid: user.gid, shell: user.shell };
+    } catch {
+      optionalUserInfo = { available: false };
+    }
+  }
   const hardware = options.includeHardware ? {
     cpuModel: cpus[0]?.model ?? null,
     logicalProcessorCount: cpus.length,
@@ -44,6 +64,12 @@ export function getEnvironmentInfo(options: EnvironmentInfoOptions = {}) {
       cwd: process.cwd(),
       nodeVersion: process.version,
       ...(options.includeRuntimeVersions ? { runtimeVersions: { ...process.versions } } : {}),
+      ...(processArguments ? {
+        argv: processArguments.argv.values,
+        execArgv: processArguments.execArgv.values,
+        argumentsTruncated: processArguments.argv.truncated || processArguments.execArgv.truncated,
+        title: process.title,
+      } : {}),
       memoryBytes: {
         rss: memory.rss, heapUsed: memory.heapUsed,
         heapTotal: memory.heapTotal, external: memory.external,
@@ -62,10 +88,15 @@ export function getEnvironmentInfo(options: EnvironmentInfoOptions = {}) {
       hostname: os.hostname(),
       cpuCount: cpus.length,
       ...(hardware ? { hardware } : {}),
+      ...(optionalUserInfo ? { userInfo: optionalUserInfo } : {}),
       totalMemoryBytes: os.totalmem(),
       freeMemoryBytes: os.freemem(),
       uptimeSeconds: Math.floor(os.uptime()),
     },
     ...(interfaces ? { networkInterfaces: interfaces } : {}),
+    ...(variableKeys ? {
+      environmentVariableNames: variableKeys.slice(0, 128),
+      environmentVariableNamesTruncated: variableKeys.length > 128,
+    } : {}),
   };
 }
