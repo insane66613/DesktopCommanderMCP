@@ -387,7 +387,8 @@ server.setRequestHandler(ListToolsRequestSchema, async () => {
             },
             {
                 name: "get_environment_info",
-                description: `Get current process and system diagnostics: process memory, uptime, CPU count, platform and host capacity. Optionally include local network interfaces. Never returns environment variables, credentials or command-line arguments.`,
+                description: `Get process and OS diagnostics: memory, uptime, CPU, parent PID, locale, time zone, type and endianness. Optionally include network interfaces (includeNetwork) or identity-bearing local executable/home/temp paths (includePaths). Never returns environment variables, credentials or command-line arguments.`,
+
                 inputSchema: zodToJsonSchema(GetEnvironmentInfoArgsSchema),
                 annotations: { title: "Get Environment Information", readOnlyHint: true, destructiveHint: false },
             },

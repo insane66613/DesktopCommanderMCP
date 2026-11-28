@@ -3,6 +3,7 @@ import os from 'node:os';
 /** Runtime diagnostics only; never return process.env or command arguments. */
 export interface EnvironmentInfoOptions {
   includeNetwork?: boolean;
+  includePaths?: boolean;
 }
 
 export function getEnvironmentInfo(options: EnvironmentInfoOptions = {}) {
@@ -25,7 +26,7 @@ export function getEnvironmentInfo(options: EnvironmentInfoOptions = {}) {
     process: {
       pid: process.pid,
       parentPid: process.ppid,
-      executablePath: process.execPath,
+      ...(options.includePaths ? { executablePath: process.execPath } : {}),
       uptimeSeconds: Math.floor(process.uptime()),
       cwd: process.cwd(),
       nodeVersion: process.version,
@@ -39,8 +40,10 @@ export function getEnvironmentInfo(options: EnvironmentInfoOptions = {}) {
       architecture: os.arch(),
       osType: os.type(),
       endianness: os.endianness(),
-      temporaryDirectory: os.tmpdir(),
-      homeDirectory: os.homedir(),
+      ...(options.includePaths ? {
+        temporaryDirectory: os.tmpdir(),
+        homeDirectory: os.homedir(),
+      } : {}),
       release: os.release(),
       hostname: os.hostname(),
       cpuCount: os.cpus().length,
