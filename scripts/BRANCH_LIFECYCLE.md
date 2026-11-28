@@ -69,10 +69,9 @@ To retire a patch-equivalent (but not ancestor) branch, add
 --allow-patch-equivalent **only after reviewing its full file-level differences**
 and absence of unique merge resolutions. All retirements also require explicit current semantic and consumer clearance bound to the exact full branch and main SHAs. Changed affected paths require review of current behavior, not merely the historical match. The flag is an operator attestation, not an automated semantic test. Local and live remote main and branch are rechecked before archive and immediately before the branch CAS. Coordinate an exclusive target-main mutation window with the integration owner: Git push lease protects the retiring ref, not a concurrent unrelated main update after the final read.
 
-**Unique branches cannot be deleted by this CLI.** Preserve their full history
-and independently verify obsolete/superseded behavior, active PRs, and current
-consumers before a separate manually reviewed retirement. No forced cleanup of
-dirty, untracked or active worktree content.
+A `UNIQUE_REVIEW` branch can be retired only with `--allow-semantic-supersession --review-receipt ABSOLUTE_JSON_PATH --review-sha256 EXACT_SHA256` and all the normal exact-SHA, clean-checkout, open-PR, consumer and recovery gates. The pinned receipt must map **every** historical nonmerge commit and merge, identify successor source and independent test evidence, and explicitly mark differences as adopted, replaced or intentionally retired. This is an owner-approved evidence claim, not automatic equivalence.
+
+For a historical merge with exactly one parent already in current main, record `mainParentIndex: 0` or `1` and retain existing parent validation. For an **internal historical merge** with neither parent in main, record `lineageMode: "BOTH_REVIEWED"` and `mainParentIndex: null`. Both exact parent SHAs must themselves occur in the fully mapped branch history, and the review still pins the ordered parents, both parent/result path digests, Git version, remerge conflict-resolution digest and any successor blob dispositions. Missing lineage evidence, an unreviewed parent, or a changed resolution fails closed. No forced cleanup of dirty, untracked or active worktree content.
 
 The CLI fails closed if gh cannot verify open pull requests, the local branch
 tracking differs from the GitHub remote, a bundle fails verification, the SHA
