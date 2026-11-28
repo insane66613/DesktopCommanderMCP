@@ -6,6 +6,8 @@ export const GetEnvironmentInfoArgsSchema = z.object({
   includeNetwork: z.boolean().optional().default(false),
   // Raw local filesystem paths can identify the account; explicit opt-in only.
   includePaths: z.boolean().optional().default(false),
+  includeHardware: z.boolean().optional().default(false),
+  includeRuntimeVersions: z.boolean().optional().default(false),
 });
 
 export const GetConfigArgsSchema = z.object({

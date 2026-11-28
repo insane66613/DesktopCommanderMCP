@@ -387,7 +387,7 @@ server.setRequestHandler(ListToolsRequestSchema, async () => {
             },
             {
                 name: "get_environment_info",
-                description: `Get process and OS diagnostics: memory, uptime, CPU, parent PID, locale, time zone, type and endianness. Optionally include network interfaces (includeNetwork) or identity-bearing local executable/home/temp paths (includePaths). Never returns environment variables, credentials or command-line arguments.`,
+                description: `Get process and OS diagnostics: memory, uptime, CPU, parent PID, locale, time zone, type and endianness. Optionally include network interfaces (includeNetwork), local executable/home/temp paths (includePaths), bounded CPU model/speed samples and load average (includeHardware), or the Node runtime version map (includeRuntimeVersions). Hardware samples include up to 32 logical processors; Windows load averages are reported as unsupported. Never returns environment variables, credentials or command-line arguments.`,
 
                 inputSchema: zodToJsonSchema(GetEnvironmentInfoArgsSchema),
                 annotations: { title: "Get Environment Information", readOnlyHint: true, destructiveHint: false },
