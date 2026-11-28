@@ -88,7 +88,7 @@ try {
   const mutations = [
     [x => x.mergeMap[0].remergeDiffSha256 = 'f'.repeat(64), /diff SHA256 mismatch/],
     [x => x.mergeMap[0].parents[1] = oldCommit, /merge parent identity/],
-    [x => x.mergeMap[0].mainParentIndex = 0, /main-parent lineage/],
+    [x => x.mergeMap[0].mainParentIndex = 0, /parent lineage/],
     [x => x.mergeMap[0].resolutionPaths = ['src/search.js'], /incomplete or stale/],
     [x => x.mergeMap[0].fileDispositions = [{path:'src/search.js'}], /incomplete or stale/],
     [x => x.mergeMap = [], /incomplete or stale/]
