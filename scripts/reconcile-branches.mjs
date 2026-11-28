@@ -159,7 +159,10 @@ export function semanticReviewApproved(item, review) {
           !Array.isArray(m.fileDispositions) ||
           m.fileDispositions.length !== m.resolutionPaths.length ||
           m.fileDispositions.some(f => !m.resolutionPaths.includes(f.path) ||
-            !/^[0-9a-f]{40}$/.test(f.mainBlobOid || '') ||
+            (!/^[0-9a-f]{40}$/.test(f.mainBlobOid || '') &&
+              !(f.mainBlobOid === null && f.classification === 'INTENTIONALLY_RETIRED' &&
+                /^[0-9a-f]{40}$/.test(f.historicalBlobOid || '') &&
+                typeof f.removalEvidence === 'string' && f.removalEvidence.length >= 8)) ||
             !['ADOPTED_AND_EXTENDED','ADOPTED_ROUTING_REPLACED','INTENTIONALLY_RETIRED']
               .includes(f.classification) ||
             typeof f.current !== 'string' || f.current.length < 8 ||
@@ -260,11 +263,29 @@ export function loadSemanticReview(cwd, item, args) {
     const paths = git(['show','--remerge-diff','--format=','--name-only',entry.sha],cwd)
       .out.split(/\r?\n/).filter(Boolean).sort();
     const expectedPaths = [...entry.resolutionPaths].sort();
-    if (paths.length !== expectedPaths.length || paths.some((file,i)=>file!==expectedPaths[i]) ||
-        expectedPaths.some(file=> !existsSync(resolve(cwd,file)))) {
-      throw new Error('Semantic merge resolution paths changed or successor source is missing');
+    if (paths.length !== expectedPaths.length || paths.some((file,i)=>file!==expectedPaths[i])) {
+      throw new Error('Semantic merge resolution paths changed');
     }
     for (const disposition of entry.fileDispositions) {
+      if (disposition.mainBlobOid === null) {
+        // An old conflict-resolution artifact can be intentionally retired,
+        // but only if the exact merged historical blob is still recoverable
+        // and the pinned current main tree really does not contain the path.
+        const historicalBlob = git(['rev-parse',entry.sha + ':' + disposition.path],cwd).out;
+        if (historicalBlob !== disposition.historicalBlobOid) {
+          throw new Error('Intentionally retired historical merge blob changed');
+        }
+        const historicalMode = git(['ls-tree',entry.sha,'--',disposition.path],cwd).out.split(/\s+/)[0];
+        if (!['100644','100755'].includes(historicalMode)) {
+          throw new Error('Intentionally retired historical merge path was not a regular file');
+        }
+        const mainEntry = git(['ls-tree','--name-only',item.mainSha,'--',disposition.path],cwd).out;
+        if (mainEntry) throw new Error('Intentionally retired historical path still present in main');
+        continue;
+      }
+      if (!existsSync(resolve(cwd,disposition.path))) {
+        throw new Error('Semantic merge successor source is missing');
+      }
       const blob = git(['rev-parse',item.mainSha + ':' + disposition.path],cwd).out;
       if (blob !== disposition.mainBlobOid) {
         throw new Error('Semantic merge successor source blob changed');
