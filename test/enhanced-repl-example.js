@@ -1,150 +1,59 @@
+#!/usr/bin/env node
 /**
- * This example demonstrates how to use the enhanced terminal commands
- * for REPL (Read-Eval-Print Loop) environments.
+ * Maintained Desktop Commander REPL example using the public MCP tool surface.
+ * No obsolete imports from dist/tools/enhanced-send-input.js are required.
+ * Run after `npm run build`: node test/enhanced-repl-example.js
+ * All server state and spawned sessions use a disposable home directory.
  */
-
-import {
-  executeCommand,
-  readOutput,
-  forceTerminate
-} from '../dist/tools/execute.js';
-import { sendInput } from '../dist/tools/enhanced-send-input.js';
-
-// Example of starting and interacting with a Python REPL session
-async function pythonREPLExample() {
-  console.log('Starting a Python REPL session...');
-  
-  // Start Python interpreter in interactive mode
-  const result = await executeCommand({
-    command: 'python -i',
-    timeout_ms: 10000
-  });
-  
-  // Extract PID from the result text
-  const pidMatch = result.content[0].text.match(/Command started with PID (\d+)/);
-  const pid = pidMatch ? parseInt(pidMatch[1]) : null;
-  
-  if (!pid) {
-    console.error("Failed to get PID from Python process");
-    return;
+import assert from 'node:assert/strict';
+import {fileURLToPath} from 'node:url';
+import {Client} from '@modelcontextprotocol/sdk/client/index.js';
+import {StdioClientTransport} from '@modelcontextprotocol/sdk/client/stdio.js';
+import {createTestEnv} from './helpers/test-env.js';
+const server=fileURLToPath(new URL('../dist/index.js',import.meta.url));
+const isolated=createTestEnv();
+const transport=new StdioClientTransport({
+  command:process.execPath,args:[server],env:isolated.env,stderr:'pipe'
+});
+const client=new Client({name:'desktop-commander-repl-example',version:'1.0'},{capabilities:{}});
+let pid;
+const text=result=>{
+  if(result.isError)throw new Error((result.content||[]).map(x=>x.text||'').join('\n'));
+  return (result.content||[]).filter(x=>x.type==='text').map(x=>x.text||'').join('\n');
+};
+try {
+  await client.connect(transport);
+  const started=await client.callTool({name:'start_process',arguments:{
+    command:'node -i',
+    timeout_ms:4000,
+    ...(process.platform==='win32'?{shell:'pwsh.exe'}:{}),
+  }});
+  const startedText=text(started);
+  pid=started.structuredContent?.pid || Number(
+    startedText.match(/(?:started with PID|PID[:= ])\s*(\d+)/i)?.[1]);
+  assert.ok(Number.isInteger(pid)&&pid>0,'Cannot read started REPL PID: '+startedText);
+  const initial=await client.callTool({name:'read_process_output',
+    arguments:{pid,timeout_ms:1200}});
+  // The expected output is not present in the submitted input, so an echoed
+  // command cannot produce a false-positive acceptance result.
+  const executed=await client.callTool({name:'interact_with_process',
+    arguments:{pid,input:'console.log("DESKCOMMAND_REPL_" + (7 * 13))\n',timeout_ms:5000}});
+  let output=text(initial)+'\n'+text(executed);
+  if(!output.includes('DESKCOMMAND_REPL_91')){
+    const later=await client.callTool({name:'read_process_output',
+      arguments:{pid,timeout_ms:2500}});
+    output+='\n'+text(later);
   }
-  
-  console.log(`Started Python session with PID: ${pid}`);
-  
-  // Initial read to get the Python prompt with timeout
-  console.log("Reading initial output...");
-  const initialOutput = await readOutput({ 
-    pid,
-    timeout_ms: 2000 
-  });
-  console.log("Initial Python prompt:", initialOutput.content[0].text);
-  
-  // Send a simple Python command with wait_for_prompt
-  console.log("Sending simple command...");
-  const simpleResult = await sendInput({
-    pid,
-    input: 'print("Hello from Python!")\n',
-    wait_for_prompt: true,
-    timeout_ms: 3000
-  });
-  console.log('Python output with wait_for_prompt:', simpleResult.content[0].text);
-  
-  // Send a multi-line code block with wait_for_prompt
-  console.log("Sending multi-line code...");
-  const multilineCode = `
-def greet(name):
-    return f"Hello, {name}!"
-
-for i in range(3):
-    print(greet(f"Guest {i+1}"))
-`;
-  
-  const multilineResult = await sendInput({
-    pid,
-    input: multilineCode + '\n',
-    wait_for_prompt: true,
-    timeout_ms: 5000
-  });
-  console.log('Python multi-line output with wait_for_prompt:', multilineResult.content[0].text);
-  
-  // Terminate the session
-  await forceTerminate({ pid });
-  console.log('Python session terminated');
-}
-
-// Example of starting and interacting with a Node.js REPL session
-async function nodeREPLExample() {
-  console.log('Starting a Node.js REPL session...');
-  
-  // Start Node.js interpreter in interactive mode
-  const result = await executeCommand({
-    command: 'node -i',
-    timeout_ms: 10000
-  });
-  
-  // Extract PID from the result text
-  const pidMatch = result.content[0].text.match(/Command started with PID (\d+)/);
-  const pid = pidMatch ? parseInt(pidMatch[1]) : null;
-  
-  if (!pid) {
-    console.error("Failed to get PID from Node.js process");
-    return;
+  assert.match(output,/DESKCOMMAND_REPL_91/,
+    'Node REPL did not report the expected marker');
+  console.log('REPL_EXAMPLE_PASS pid='+pid+' tools=start_process,read_process_output,interact_with_process');
+} catch(error) {
+  console.error('REPL_EXAMPLE_FAIL '+error.stack);
+  process.exitCode=1;
+} finally {
+  if(pid){
+    try {await client.callTool({name:'force_terminate',arguments:{pid}});} catch {}
   }
-  
-  console.log(`Started Node.js session with PID: ${pid}`);
-  
-  // Initial read to get the Node.js prompt with timeout
-  console.log("Reading initial output...");
-  const initialOutput = await readOutput({ 
-    pid,
-    timeout_ms: 2000 
-  });
-  console.log("Initial Node.js prompt:", initialOutput.content[0].text);
-  
-  // Send a simple JavaScript command with wait_for_prompt
-  console.log("Sending simple command...");
-  const simpleResult = await sendInput({
-    pid,
-    input: 'console.log("Hello from Node.js!")\n',
-    wait_for_prompt: true,
-    timeout_ms: 3000
-  });
-  console.log('Node.js output with wait_for_prompt:', simpleResult.content[0].text);
-  
-  // Send a multi-line code block with wait_for_prompt
-  console.log("Sending multi-line code...");
-  const multilineCode = `
-function greet(name) {
-  return \`Hello, \${name}!\`;
+  try {await client.close();} catch {}
+  isolated.cleanup();
 }
-
-for (let i = 0; i < 3; i++) {
-  console.log(greet(\`Guest \${i+1}\`));
-}
-`;
-  
-  const multilineResult = await sendInput({
-    pid,
-    input: multilineCode + '\n',
-    wait_for_prompt: true,
-    timeout_ms: 5000
-  });
-  console.log('Node.js multi-line output with wait_for_prompt:', multilineResult.content[0].text);
-  
-  // Terminate the session
-  await forceTerminate({ pid });
-  console.log('Node.js session terminated');
-}
-
-// Run the examples
-async function runExamples() {
-  try {
-    await pythonREPLExample();
-    console.log('\n----------------------------\n');
-    await nodeREPLExample();
-  } catch (error) {
-    console.error('Error running examples:', error);
-  }
-}
-
-runExamples();
