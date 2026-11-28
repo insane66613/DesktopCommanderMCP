@@ -31,6 +31,16 @@ assert.equal('environmentVariables' in sample.system, false);
 assert.doesNotThrow(() => JSON.stringify(sample));
 assert.equal('networkInterfaces' in sample, false);
 assert.equal('env' in sample, false);
+assert.equal('hardware' in sample.system, false);
+assert.equal('runtimeVersions' in sample.process, false);
+const expandedHardware = getEnvironmentInfo({includeHardware: true, includeRuntimeVersions: true});
+assert.equal(expandedHardware.system.hardware.cpuModel, os.cpus()[0]?.model ?? null);
+assert.equal(expandedHardware.system.hardware.logicalProcessorCount, os.cpus().length);
+assert.ok(expandedHardware.system.hardware.cpuSample.length <= 32);
+assert.equal(expandedHardware.system.hardware.cpuSampleTruncated, os.cpus().length > 32);
+assert.equal(expandedHardware.system.hardware.loadAverage.supported, process.platform !== 'win32');
+assert.equal(expandedHardware.system.hardware.loadAverage.values.length, 3);
+assert.equal(expandedHardware.process.runtimeVersions.node, process.versions.node);
 const expanded = getEnvironmentInfo({includeNetwork:true});
 assert.ok(Array.isArray(expanded.networkInterfaces));
 assert.ok(expanded.networkInterfaces.length <= 32 * 8);
@@ -49,6 +59,8 @@ try {
   assert.ok(tool,'new environment tool must be discoverable via tools/list');
   assert.ok(tool.inputSchema?.properties?.includePaths,
     'sensitive diagnostic paths must be behind the explicit includePaths option');
+  assert.ok(tool.inputSchema?.properties?.includeHardware);
+  assert.ok(tool.inputSchema?.properties?.includeRuntimeVersions);
   const result = await client.callTool({name:'get_environment_info',arguments:{}});
   assert.equal(result.isError,undefined,'environment tool should succeed');
   const text = result.content.find(item => item.type === 'text')?.text ?? '';
@@ -82,7 +94,15 @@ try {
   const parsedWithNet = JSON.parse(withNet.content[0].text);
   assert.ok(Array.isArray(parsedWithNet.networkInterfaces));
   assert.ok(parsedWithNet.networkInterfaces.length <= 32 * 8);
-  console.log('PASS: environment tool MCP discovery, runtime data, optional network and redaction');
+  const withHardware = await client.callTool({name:'get_environment_info',
+    arguments:{includeHardware:true,includeRuntimeVersions:true}});
+  assert.equal(withHardware.isError,undefined);
+  const hardwareInfo = JSON.parse(withHardware.content[0].text);
+  assert.equal(hardwareInfo.system.hardware.logicalProcessorCount, os.cpus().length);
+  assert.equal(hardwareInfo.process.runtimeVersions.node, process.versions.node);
+  assert.doesNotMatch(JSON.stringify(hardwareInfo),/NEVER_DISCLOSE_ENV_SECRET_20261128/);
+  assert.equal('argv' in hardwareInfo.process, false);
+  console.log('PASS: environment tool MCP, opt-in hardware/runtime, network and redaction');
 } finally {
   await client.close().catch(()=>{});
   env.cleanup();
