@@ -58,6 +58,8 @@
     "inspector": "npx @modelcontextprotocol/inspector dist/index.js",
     "build:mcpb": "node scripts/build-mcpb.cjs",
     "build:sea": "node scripts/build-sea.mjs",
+    "build:sea-setup": "node scripts/build-sea-setup.mjs",
+    "test:sea-setup": "node test/test-sea-setup.mjs",
     "release": "node scripts/assert-build-isolated.mjs && node scripts/publish-release.cjs",
     "release:minor": "node scripts/assert-build-isolated.mjs && node scripts/publish-release.cjs --minor",
     "release:major": "node scripts/assert-build-isolated.mjs && node scripts/publish-release.cjs --major",

@@ -25,10 +25,62 @@ filename search/continuation, prompts, and command-process operations.
 
 - Windows x64 only for this initial selective feature port.
 - The build requires `postject` as a pinned development dependency.
-- This does not build a separate `setup.exe` from the obsolete prototype.
+- `build:sea` builds only the MCP executable; use `build:sea-setup` separately for the maintained setup companion.
 - PDF rendering may still require an installed browser; validate that tool
   separately before claiming a self-contained PDF workflow.
 - The generated binary is a **candidate**. The receipt deliberately records
   `testStatus: NOT_YET_ACCEPTED`; promotion requires separate release gates.
 - The existing managed production MCP services remain independent. Building
   this executable must not stop, replace, or restart ports 3020/3022.
+
+## Optional standalone setup executable
+
+The historical `feat/nodejs-sea` branch included a distinct installer concept.
+The maintained implementation provides a separate `setup.exe` that configures
+Claude Desktop to launch its companion `desktop-commander.exe` directly.
+It does not install Node.js or npm and does not restart Claude Desktop.
+
+On Windows with Node.js 24 and the pinned `postject` dev dependency:
+
+```powershell
+npm run build:sea
+npm run build:sea-setup
+npm run test:sea-setup
+```
+
+Copy `desktop-commander.exe` and `setup.exe` from `dist/sea` into the same
+standalone directory. Inspect the change before applying it:
+
+```powershell
+.\setup.exe --install --dry-run --json
+.\setup.exe --install
+.\setup.exe --remove
+```
+
+The installer targets `%APPDATA%\Claude\claude_desktop_config.json`, preserving
+unrelated settings and MCP servers. `--config PATH` and `--binary EXE` explicitly
+select alternatives for testing or nonstandard installations.
+`--install` refuses to replace a different existing same-name entry unless
+`--replace-existing` is passed. `--remove` changes only the exact matching
+companion entry, even after its executable is deleted; it refuses to delete an
+entry pointing elsewhere. Invalid JSON and symlinked configuration files are
+rejected without overwriting them; use `--config` with the real target path.
+Every existing-file change stores a unique `.deskcommand-backup-*.json` copy
+beside the original. The installer checks file identity and original bytes
+immediately before replacement, refusing a detected concurrent edit.
+A unique `*.deskcommand-setup.lock` file serializes DeskCommand setup writes;
+a second installer refuses to proceed while that lock exists. A stale lock
+following an abnormal termination requires verifying no setup process remains
+before manually removing it. Noncooperating editors do not honor this lock.
+This is not an OS-level compare-and-swap lock; close Claude Desktop and other
+configuration editors before applying a change.
+No write happens without an explicit `--install` or `--remove` action.
+The tested installer updates configuration only. Claude Desktop must reload
+the configuration according to its normal client behavior.
+
+Acceptance uses isolated temporary config paths; it does not touch the user's
+actual Claude Desktop configuration. The build receipt records source identity,
+Node runtime and resulting executable SHA-256. A source prototype is not a
+release acceptance substitute: run the same tests with
+`DESKCOMMAND_SEA_SETUP_EXE` pointing to `dist/sea/setup.exe` and then from
+an isolated directory containing no node_modules.
