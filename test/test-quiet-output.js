@@ -33,7 +33,11 @@ const getConfigStart = builtServer.indexOf('name: "get_config"');
 const setConfigStart = builtServer.indexOf('name: "set_config_value"', getConfigStart);
 assert.ok(getConfigStart >= 0 && setConfigStart > getConfigStart);
 const getConfigDefinition = builtServer.slice(getConfigStart, setConfigStart);
-assert.ok(!getConfigDefinition.includes('CONFIG_EDITOR_RESOURCE_URI'));
+// The config editor resource is advertised only for an effective per-tool
+// opt-in. A static no-resource assertion predates the grouped configuration UI.
+assert.match(getConfigDefinition,
+  /buildUiToolMeta\(CONFIG_EDITOR_RESOURCE_URI, true, showGetConfigPreview\)/,
+  'get_config must gate its editor metadata behind the effective opt-in');
 assert.ok(!getConfigDefinition.includes('openai/outputTemplate'));
 
 const builtConfigTool = fs.readFileSync(path.join(repoRoot, 'dist', 'tools', 'config.js'), 'utf8');
