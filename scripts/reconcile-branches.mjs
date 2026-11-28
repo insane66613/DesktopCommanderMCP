@@ -138,7 +138,11 @@ export function semanticReviewApproved(item, review) {
         review.mergeMap.some(m => !/^[0-9a-f]{40}$/.test(m.sha || '') ||
           !Array.isArray(m.parents) || m.parents.length !== 2 ||
           m.parents.some(parent => !/^[0-9a-f]{40}$/.test(parent)) ||
-          ![0,1].includes(m.mainParentIndex) ||
+          // Internal historical merges have two parents covered by the exact
+          // reviewed commit/merge map, rather than an inherited main parent.
+          (m.lineageMode === 'BOTH_REVIEWED'
+            ? m.mainParentIndex !== null
+            : m.lineageMode !== undefined || ![0,1].includes(m.mainParentIndex)) ||
           !/^[0-9a-f]{64}$/i.test(m.remergeDiffSha256 || '') ||
           typeof m.gitVersion !== 'string' || !/^git version [^\r\n]+$/.test(m.gitVersion) ||
           !Array.isArray(m.parentDiffPathSha256) || m.parentDiffPathSha256.length !== 2 ||
@@ -213,6 +217,7 @@ export function loadSemanticReview(cwd, item, args) {
       merges.some((sha,i)=>sha !== mappedMerges[i])) {
     throw new Error('Semantic review must map every unique merge commit');
   }
+  const fullyReviewed = new Set([...commits, ...merges]);
   // A merge is not automatically a pure synchronization operation. The exact
   // recorded parents, conflict resolution, and affected paths must match live
   // Git objects. A Git-version-dependent remerge diff may fail closed.
@@ -226,13 +231,19 @@ export function loadSemanticReview(cwd, item, args) {
     if (version !== entry.gitVersion) {
       throw new Error('Semantic merge Git version differs from reviewed evidence');
     }
-    // Only merge a historical branch with an upstream side already reachable
-    // from current main. Other merge topologies require a separate review.
+    // Historical internal merges are acceptable only when BOTH parents appear
+    // in the complete exact-SHA reviewed unique-history map. An inherited
+    // upstream parent still uses the original main-parent rule.
     const inherited = entry.parents.map(parent =>
       git(['merge-base','--is-ancestor',parent,item.mainSha],cwd,
         {allowFailure:true}).status === 0);
-    if (inherited.filter(Boolean).length !== 1 || !inherited[entry.mainParentIndex]) {
-      throw new Error('Semantic merge main-parent lineage is ambiguous or missing');
+    const inheritedCount = inherited.filter(Boolean).length;
+    const inheritedMain = inheritedCount === 1 && inherited[entry.mainParentIndex];
+    const reviewedInternal = inheritedCount === 0 &&
+      entry.lineageMode === 'BOTH_REVIEWED' &&
+      entry.parents.every(parent => fullyReviewed.has(parent));
+    if (!inheritedMain && !reviewedInternal) {
+      throw new Error('Semantic merge parent lineage is ambiguous, missing or not fully reviewed');
     }
     for (let i = 0; i < 2; i++) {
       const diffPaths = git(['diff','--name-only','-z','--no-renames',
