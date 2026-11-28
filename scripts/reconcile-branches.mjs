@@ -143,7 +143,10 @@ export function semanticReviewApproved(item, review) {
           typeof m.gitVersion !== 'string' || !/^git version [^\r\n]+$/.test(m.gitVersion) ||
           !Array.isArray(m.parentDiffPathSha256) || m.parentDiffPathSha256.length !== 2 ||
           m.parentDiffPathSha256.some(hash => !/^[0-9a-f]{64}$/i.test(hash)) ||
-          !Array.isArray(m.resolutionPaths) || m.resolutionPaths.length < 1 ||
+          // A clean historical merge can have zero conflict-resolution paths.
+          // loadSemanticReview still verifies the exact remerge diff, parents,
+          // path inventory and the empty file-disposition set against Git.
+          !Array.isArray(m.resolutionPaths) ||
           m.resolutionPaths.some(file => typeof file !== 'string' || !file ||
             file.includes('..') || file.startsWith('/') || file.includes('\\') ||
             file.includes('\0') || file.includes(':') || file.includes('\n') ||
