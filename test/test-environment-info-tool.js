@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import os from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
@@ -9,6 +10,14 @@ const sample = getEnvironmentInfo();
 assert.ok(sample.system.cpuCount > 0);
 assert.ok(sample.system.totalMemoryBytes > 0);
 assert.ok(sample.process.pid > 0);
+assert.equal(sample.process.parentPid, process.ppid);
+assert.equal(sample.process.executablePath, process.execPath);
+assert.equal(sample.system.osType, os.type());
+assert.equal(sample.system.endianness, os.endianness());
+assert.equal(sample.system.temporaryDirectory, os.tmpdir());
+assert.equal(sample.system.homeDirectory, os.homedir());
+assert.equal(sample.runtime.locale, Intl.DateTimeFormat().resolvedOptions().locale);
+assert.equal(typeof sample.runtime.timeZone, 'string');
 assert.equal('networkInterfaces' in sample, false);
 assert.equal('env' in sample, false);
 const expanded = getEnvironmentInfo({includeNetwork:true});
@@ -33,6 +42,14 @@ try {
   const parsed = JSON.parse(text);
   assert.ok(parsed.process.pid > 0);
   assert.ok(parsed.system.cpuCount > 0);
+  assert.ok(parsed.process.parentPid > 0);
+  assert.equal(typeof parsed.process.executablePath, 'string');
+  assert.equal(typeof parsed.system.temporaryDirectory, 'string');
+  assert.equal(parsed.system.homeDirectory, env.home);
+  assert.ok(parsed.system.osType);
+  assert.ok(parsed.system.endianness === 'LE' || parsed.system.endianness === 'BE');
+  assert.ok(parsed.runtime.locale);
+  assert.equal(typeof parsed.runtime.timeZone, 'string');
   assert.equal('networkInterfaces' in parsed,false);
   const withNet = await client.callTool({name:'get_environment_info',
     arguments:{includeNetwork:true}});
