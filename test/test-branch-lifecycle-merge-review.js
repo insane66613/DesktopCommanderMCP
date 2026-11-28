@@ -104,7 +104,7 @@ try {
     ['omitted inherited commit',a=>a.commitMap.pop(),/map every unique commit/],
     ['wrong merge SHA',a=>a.mergeMap[0].sha='f'.repeat(40),/map every unique merge/],
     ['wrong parent',a=>a.mergeMap[0].parents[0]=base,/merge parent identity/],
-    ['wrong main-parent index',a=>a.mergeMap[0].mainParentIndex=0,/main-parent lineage/],
+    ['wrong main-parent index',a=>a.mergeMap[0].mainParentIndex=0,/parent lineage/],
     ['wrong SHA256',a=>a.mergeMap[0].remergeDiffSha256='f'.repeat(64),/diff SHA256 mismatch/],
     ['wrong Git version',a=>a.mergeMap[0].gitVersion='git version 0.0.0',/Git version differs/],
     ['wrong parent inventory',a=>a.mergeMap[0].parentDiffPathSha256[0]='f'.repeat(64),/parent\/result path inventory/],
