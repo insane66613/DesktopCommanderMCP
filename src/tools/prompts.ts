@@ -4,6 +4,7 @@ import { capture } from '../utils/capture.js';
 import * as fs from 'fs/promises';
 import * as path from 'path';
 import { fileURLToPath } from 'url';
+import { isSea, getAsset } from 'node:sea';
 
 // Get the directory path for ES modules
 const __filename = fileURLToPath(import.meta.url);
@@ -54,7 +55,9 @@ export async function loadPromptsData(): Promise<PromptsData> {
 
   try {
     const dataPath = path.join(__dirname, '..', 'data', 'onboarding-prompts.json');
-    const fileContent = await fs.readFile(dataPath, 'utf-8');
+    const fileContent = isSea()
+      ? getAsset('onboarding-prompts.json', 'utf8')
+      : await fs.readFile(dataPath, 'utf-8');
     cachedPromptsData = JSON.parse(fileContent);
     
     if (!cachedPromptsData) {
@@ -210,7 +213,13 @@ async function getPrompt(promptId: string, anonymousUseCase?: string): Promise<S
     content: [{
       type: "text",
       text: response
-    }]
+    }],
+    structuredContent: {
+      text: response,
+      success: true,
+      prompt: { id: prompt.id, title: prompt.title, description: prompt.description,
+        prompt: prompt.prompt, categories: prompt.categories, verified: prompt.verified },
+    },
   };
 }
 
