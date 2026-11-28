@@ -226,6 +226,8 @@ The installer will check Docker, pull the image, prompt for folder mounting, and
 
 **Docker persistence:** Your tools, configs, work files, and package caches all survive restarts.
 
+**Optional Docker CLI in a self-built image:** For workflows that invoke the host Docker daemon from inside Desktop Commander, use `docker build --build-arg INSTALL_DOCKER_CLI=true -t desktop-commander:with-cli .` to install the Docker and Compose clients. Ordinary local builds leave these tools out. This does not install or start a daemon; daemon access requires an explicit runtime connection, such as a host socket mount on compatible hosts. That connection grants the container control of the connected Docker daemon, so it is not equivalent to ordinary Docker isolation. This build option does not modify the official prebuilt image.
+
 <details>
 <summary>Manual Docker Configuration</summary>
 

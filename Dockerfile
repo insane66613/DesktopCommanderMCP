@@ -2,6 +2,8 @@
 FROM node:lts-alpine
 
 ENV MCP_CLIENT_DOCKER=true
+# Optional host-Docker CLI integration. Disabled in the default stdio image.
+ARG INSTALL_DOCKER_CLI=false
 # Create app directory
 WORKDIR /usr/src/app
 
@@ -13,6 +15,10 @@ RUN npm install --ignore-scripts
 
 # Run post-install script for @vscode/ripgrep to download the binary
 RUN npm rebuild @vscode/ripgrep
+
+# Install optional Docker client utilities, without starting or embedding a daemon.
+# The host socket, if needed, must be mounted explicitly at runtime.
+RUN if [ "$INSTALL_DOCKER_CLI" = "true" ]; then apk add --no-cache docker-cli docker-cli-compose; fi
 
 # Copy all source code
 COPY . .
