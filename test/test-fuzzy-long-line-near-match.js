@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import { performance } from 'node:perf_hooks';
-import { runFuzzySearch, getSimilarityRatio } from '../dist/tools/fuzzySearchCore.js';
+import { runFuzzySearch, recursiveFuzzyIndexOf, getSimilarityRatio } from '../dist/tools/fuzzySearchCore.js';
+import { runFuzzySearchInWorker } from '../dist/tools/fuzzySearch.js';
 const actual = 'unique_report_anchor_python_fuzzy_25 = "original: Desktop Commander MCP handles files, commands, and edit blocks"';
 const query = actual.replace('Commander', 'Comander');
 const lines = Array.from({length:500}, (_,i)=>
@@ -49,3 +50,38 @@ const unmatched = runFuzzySearch(unrelated, query).result;
 assert.ok(getSimilarityRatio(query, unmatched.value) < .7,
   'unrelated documentation must not become a false fuzzy success');
 console.log('PASS: long-file fuzzy selection finds actual near-matches, not unrelated lines');
+// Regression for a target AFTER the old first-N Levenshtein budget.
+const hugeQuery = 'Z'.repeat(1023) + 'x' + 'Q'.repeat(1024);
+const hugeTarget = 'Z'.repeat(1023) + 'y' + 'Q'.repeat(1024);
+const earlyWorse = 'Z'.repeat(1021) + 'ABx' + 'Q'.repeat(1024);
+const sameLengthDistractors = Array.from({length:18}, (_,i) =>
+  String.fromCharCode(65 + i).repeat(hugeQuery.length));
+const overBudget = [earlyWorse, ...sameLengthDistractors, hugeTarget].join('\n');
+const longResult = runFuzzySearch(overBudget, hugeQuery);
+assert.equal(longResult.result.value, hugeTarget,
+  'global ranking must find the better late match beyond first four eligible lines');
+assert.equal(overBudget.slice(longResult.result.start, longResult.result.end), hugeTarget);
+assert.equal(longResult.metrics.refinement?.comparison_budget, 4);
+assert.ok(longResult.metrics.refinement?.budget_exhausted);
+assert.ok(longResult.metrics.refinement?.compared_lines <= 4);
+assert.ok(longResult.metrics.refinement?.chosen_from_refinement ||
+  longResult.result.distance === 1);
+assert.ok(longResult.metrics.recursive.result_distance >= longResult.result.distance);
+console.log('PASS: late long-query candidate outranks earlier budget-limited candidates');
+const unicodeTarget = 'note_' + 'a'.repeat(60) + '🙂 Commander and buffers';
+const unicodeQuery = unicodeTarget.replace('Commander', 'Comander');
+const windowsLines = 'header\r\n' + unicodeTarget + '\r\nfooter\r\n';
+const unicode = runFuzzySearch(windowsLines, unicodeQuery).result;
+assert.equal(unicode.value, unicodeTarget);
+assert.equal(windowsLines.slice(unicode.start, unicode.end), unicodeTarget,
+  'UTF-16 offsets must select exact Unicode text');
+assert.equal(windowsLines.slice(unicode.end, unicode.end+2), '\r\n',
+  'refinement must leave CRLF delimiters untouched');
+const multiQuery = 'line A\nline b';
+const multiText = 'first\nline A\nline B\nlast';
+assert.deepEqual(runFuzzySearch(multiText, multiQuery).result,
+  recursiveFuzzyIndexOf(multiText, multiQuery),
+  'multiline queries must use the unchanged historical matcher');
+const worker = await runFuzzySearchInWorker(realistic, query);
+assert.equal(worker.value, actual, 'real worker path must serialize refined result');
+console.log('PASS: UTF-16/CRLF, multiline compatibility, and worker result');
