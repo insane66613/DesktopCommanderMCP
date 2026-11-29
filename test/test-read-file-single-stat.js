@@ -42,8 +42,8 @@ if (process.argv[2] !== '--isolated-child') {
     assert.match(result.content, /second/);
     assert.doesNotMatch(result.content, /third/);
     console.log('Target fs.promises.stat calls in read_file:', calls);
-    assert.equal(calls, 4,
-      'a regular read_file should reuse directory stat for file-size telemetry');
+    assert.equal(calls, 3,
+      'a small UTF-8 read_file should omit the redundant line-count stat');
 
     // If the directory probe fails transiently, still retry stat for telemetry
     // and then read normally. No negative caching or swallowed I/O failures.
@@ -61,7 +61,7 @@ if (process.argv[2] !== '--isolated-child') {
     const retried = await readFileFromDisk(file, { offset: 0, length: 2 });
     assert.match(retried.content, /first/);
     assert.match(retried.content, /second/);
-    assert.equal(calls, 5, 'failed initial file probe must trigger one retry');
+    assert.equal(calls, 4, 'failed initial file probe must trigger one retry without re-counting lines');
   } finally {
     fs.stat = original;
     await fs.rm(file, { force: true });

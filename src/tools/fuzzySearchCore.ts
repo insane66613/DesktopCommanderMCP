@@ -76,6 +76,10 @@ function refineSingleLineMatch(text: string, query: string, coarse: FuzzyMatch):
     const sampleCount = Math.min(96, query.length);
     const sampleOffsets = Array.from({ length: sampleCount }, (_, i) =>
         Math.round(i * (query.length - 1) / (sampleCount - 1)));
+    // Many candidate lines share a length. Cache their proportional sample
+    // positions so each sparse comparison only applies the seven small shifts.
+    // This preserves exactly the prior alignment and ranking semantics.
+    const alignedPositionsByLength = new Map<number, number[]>();
     type Line = { start: number; end: number; score: number };
     const heap: Line[] = [];
     const worse = (a: Line, b: Line): boolean =>
@@ -116,6 +120,12 @@ function refineSingleLineMatch(text: string, query: string, coarse: FuzzyMatch):
             eligible++;
             const value = text.substring(cursor, end);
             const anchorHits = anchors.reduce((n, anchor) => n + Number(value.includes(anchor)), 0);
+            let alignedPositions = alignedPositionsByLength.get(value.length);
+            if (!alignedPositions) {
+                alignedPositions = sampleOffsets.map(offset =>
+                    Math.round(offset * (value.length - 1) / (query.length - 1)));
+                alignedPositionsByLength.set(value.length, alignedPositions);
+            }
             let matchingSamples = 0;
             for (let start = 0; start < sampleOffsets.length; start += 16) {
                 let bestGroup = 0;
@@ -123,7 +133,7 @@ function refineSingleLineMatch(text: string, query: string, coarse: FuzzyMatch):
                     let hits = 0;
                     for (let index = start; index < Math.min(start + 16, sampleOffsets.length); index++) {
                         const offset = sampleOffsets[index];
-                        const aligned = Math.round(offset * (value.length - 1) / (query.length - 1)) + shift;
+                        const aligned = alignedPositions[index] + shift;
                         if (aligned >= 0 && aligned < value.length &&
                             query.charCodeAt(offset) === value.charCodeAt(aligned)) hits++;
                     }
