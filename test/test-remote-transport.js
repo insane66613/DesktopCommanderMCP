@@ -820,6 +820,123 @@ await test('superseded channel never receives a late online status write', async
   assert(!rc.presenceTracked, 'old join cannot certify new readiness');
 });
 
+await test('late failed status from prior join cannot change current retry state', async () => {
+  const { rc } = makeRemoteChannel();
+  let releaseStatus;
+  let publishes = 0;
+  const sameChannel = { state: 'joined', track: async () => { publishes++; return 'ok'; } };
+  rc.channel = sameChannel;
+  rc.setTransportCapable = async () => true;
+  rc.queueStatusWrite = () => new Promise(resolve => { releaseStatus = resolve; });
+  const oldAttempt = rc.trackPresenceInner(0, 1);
+  for (let i = 0; i < 8 && !releaseStatus; i++) await Promise.resolve();
+  assert(typeof releaseStatus === 'function', 'old status write must be pending');
+
+  // A provider rejoin can reuse the same RealtimeChannel object.
+  rc.joinEpoch++;
+  rc.presenceAcknowledgedChannel = null;
+  rc.presenceAcknowledgedJoinEpoch = -1;
+  rc.readinessRetryAttempt = 0;
+  rc.nextReadinessRetryAt = 0;
+  releaseStatus(false);
+  await oldAttempt;
+  assert(rc.readinessRetryAttempt === 0 && rc.nextReadinessRetryAt === 0,
+    'old failed status must not back off the new join');
+  assert(!rc.presenceTracked, 'old completion cannot certify readiness');
+
+  rc.queueStatusWrite = async () => true;
+  rc.localExecutorProbe = () => true;
+  rc.recoverPendingCalls = async () => {};
+  await rc.trackPresenceInner(0, 1);
+  assert(publishes === 2 && rc.presenceTracked,
+    'same-channel new epoch must re-track and become ready');
+});
+
+await test('late rejected status from prior join cannot change current retry state', async () => {
+  const { rc } = makeRemoteChannel();
+  let rejectStatus;
+  rc.channel = { state: 'joined', track: async () => 'ok' };
+  rc.setTransportCapable = async () => true;
+  rc.queueStatusWrite = () => new Promise((_resolve, reject) => { rejectStatus = reject; });
+  const oldAttempt = rc.trackPresenceInner(0, 1);
+  for (let i = 0; i < 8 && !rejectStatus; i++) await Promise.resolve();
+  assert(typeof rejectStatus === 'function', 'old status rejection must be pending');
+  rc.joinEpoch++;
+  rc.readinessRetryAttempt = 0;
+  rc.nextReadinessRetryAt = 0;
+  rejectStatus(new Error('late response rejected'));
+  await oldAttempt;
+  assert(rc.readinessRetryAttempt === 0 && rc.nextReadinessRetryAt === 0,
+    'stale rejection cannot poison the current epoch');
+  assert(!rc.presenceTracked, 'stale rejection cannot certify readiness');
+});
+
+for (const failedPhase of ['capability', 'status']) {
+  await test(`unexpected ${failedPhase} rejection backs off DB writes without republishing ACK`, async () => {
+    const { rc } = makeRemoteChannel();
+    let publishes = 0;
+    let writeCalls = 0;
+    rc.channel = { state: 'joined', track: async () => { publishes++; return 'ok'; } };
+    rc.setTransportCapable = async () => {
+      if (failedPhase === 'capability' && ++writeCalls === 1) throw new Error('capability refused');
+      return true;
+    };
+    rc.queueStatusWrite = async () => {
+      if (failedPhase === 'status' && ++writeCalls === 1) throw new Error('status refused');
+      return true;
+    };
+    rc.localExecutorProbe = () => true;
+    rc.recoverPendingCalls = async () => {};
+    await rc.trackPresenceInner(0, 1);
+    assert(!rc.presenceTracked && rc.nextReadinessRetryAt > performance.now(),
+      'rejected readiness write must schedule a retry');
+    assert(publishes === 1, 'Presence ACK published exactly once');
+    await rc.trackPresenceInner(0, 1);
+    assert(rc.presenceTracked && publishes === 1 && rc.nextReadinessRetryAt === 0,
+      'successful DB-only retry must recover without a duplicate track');
+  });
+}
+
+await test('health tick respects DB backoff and eventually recovers readiness', async () => {
+  const { rc } = makeRemoteChannel();
+  let publishes = 0;
+  let writes = 0;
+  rc.channel = { state: 'joined', track: async () => { publishes++; return 'ok'; } };
+  rc.setTransportCapable = async () => true;
+  rc.queueStatusWrite = async () => ++writes > 1;
+  rc.localExecutorProbe = () => true;
+  rc.recoverPendingCalls = async () => {};
+  rc.checkConnectionHealth();
+  await new Promise(resolve => setImmediate(resolve));
+  assert(publishes === 1 && writes === 1 && !rc.presenceTracked,
+    'first health tick must report failed readiness');
+  assert(rc.nextReadinessRetryAt > performance.now(), 'failure must establish a backoff deadline');
+  rc.checkConnectionHealth();
+  await new Promise(resolve => setImmediate(resolve));
+  assert(publishes === 1 && writes === 1, 'health tick cannot retry before backoff deadline');
+  rc.nextReadinessRetryAt = performance.now() - 1; // deterministic elapsed deadline
+  rc.checkConnectionHealth();
+  await new Promise(resolve => setImmediate(resolve));
+  assert(rc.presenceTracked && publishes === 1 && writes === 2,
+    'due health tick must complete DB-only recovery');
+});
+
+await test('late failed readiness after shutdown cannot schedule a retry', async () => {
+  const { rc } = makeRemoteChannel();
+  let releaseStatus;
+  rc.channel = { state: 'joined', track: async () => 'ok' };
+  rc.setTransportCapable = async () => true;
+  rc.queueStatusWrite = () => new Promise(resolve => { releaseStatus = resolve; });
+  const pending = rc.trackPresenceInner(0, 1);
+  for (let i = 0; i < 8 && !releaseStatus; i++) await Promise.resolve();
+  assert(typeof releaseStatus === 'function', 'status write must be pending');
+  rc.shuttingDown = true;
+  releaseStatus(false);
+  await pending;
+  assert(!rc.presenceTracked && rc.readinessRetryAttempt === 0 &&
+    rc.nextReadinessRetryAt === 0, 'late shutdown failure cannot schedule recovery');
+});
+
 // --- 7. Shutdown ------------------------------------------------------------
 // setOffline()'s durable write is the final word on status, so nothing may race
 // or outlast it — device.ts force-exits 5s after the signal.
