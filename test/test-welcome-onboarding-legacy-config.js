@@ -92,7 +92,7 @@ class ExistingConfigClaudeCodeMigrationTest {
   }
 }
 
-async function runScenario(name, config, featureFlags) {
+async function runScenario(name, config, featureFlags, expectedSawOnboardingPage = undefined) {
   const test = new ExistingConfigClaudeCodeMigrationTest();
   try {
     test.seedConfig(config, featureFlags);
@@ -107,8 +107,8 @@ async function runScenario(name, config, featureFlags) {
     // false. Skip paths must resolve before the A/B decision and never touch it.
     assert.equal(
       resultConfig.sawOnboardingPage,
-      undefined,
-      `${name} must skip before the A/B decision, not via control assignment`
+      expectedSawOnboardingPage,
+      `${name} must have the expected A/B or exclusion outcome`
     );
     console.log(`✓ ${name}`);
   } finally {
@@ -129,4 +129,20 @@ await runScenario(
   'Configured Claude Code exclusion matches case-insensitively',
   { telemetryEnabled: false, welcomeOnboardingEligible: true, pendingWelcomeOnboarding: true },
   { welcome_page_enabled: true, welcome_page_excluded_clients: ['CLAUDE-CODE'] },
+);
+await runScenario(
+  'Missing exclusion list defaults to excluding Claude Code before the A/B decision',
+  { telemetryEnabled: false, welcomeOnboardingEligible: true, pendingWelcomeOnboarding: true },
+  { welcome_page_enabled: true },
+);
+await runScenario(
+  'Malformed exclusion list fails back to Claude Code exclusion',
+  { telemetryEnabled: false, welcomeOnboardingEligible: true, pendingWelcomeOnboarding: true },
+  { welcome_page_enabled: true, welcome_page_excluded_clients: 'invalid' },
+);
+await runScenario(
+  'Explicit empty exclusion list permits the existing A/B control decision',
+  { telemetryEnabled: false, welcomeOnboardingEligible: true, pendingWelcomeOnboarding: true },
+  { welcome_page_enabled: true, welcome_page_excluded_clients: [] },
+  false,
 );
