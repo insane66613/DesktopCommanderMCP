@@ -150,4 +150,70 @@ await test('queued stalled descendant is rejected even behind a healthy waiter',
     assert.equal(await healthy, 'healthy');
 });
 
+await test('reserve a recovery slot when unrelated lookups have timed out', async () => {
+    const scheduler = new FolderLookupCoordinator({
+        poolSize: 4, timeoutMs: 35, queueTimeoutMs: 180
+    });
+    const gates = Array.from({ length: 3 }, deferred);
+    const hung = gates.map((gate, i) => scheduler.run('X:/different' + i + '/hung', () => gate.promise));
+    const healthy = scheduler.run('X:/new-healthy/answer', async () => 'responsive');
+    const answers = await Promise.all(hung.map(p => p.then(
+        () => 'unexpected', error => error.code
+    )));
+    assert.deepEqual(answers, ['ETIMEDOUT', 'ETIMEDOUT', 'ETIMEDOUT']);
+    assert.equal(await healthy, 'responsive', 'one recovery request should use the reserved slot');
+    gates.forEach(gate => gate.resolve());
+});
+
+await test('timed-out root blocks only exact-key repeats', async () => {
+    const scheduler = new FolderLookupCoordinator({ poolSize: 4, timeoutMs: 25 });
+    const root = process.platform === 'win32' ? 'X:\\' : '/';
+    const gate = deferred();
+    await checkCode(scheduler.run(root, () => gate.promise), 'ETIMEDOUT');
+    await checkCode(scheduler.run(root, async () => 'wrong'), 'ETIMEDOUT');
+    assert.equal(await scheduler.run(root + 'healthy/child', async () => 'ok'), 'ok');
+    gate.resolve();
+    await delay(0);
+    assert.equal(await scheduler.run(root, async () => 'recovered'), 'recovered');
+});
+
+await test('multiple outstanding stalls require all native completions', async () => {
+    const scheduler = new FolderLookupCoordinator({ poolSize: 4, timeoutMs: 25 });
+    const gates = [deferred(), deferred()];
+    await Promise.all(gates.map(gate => checkCode(
+        scheduler.run('X:/folder/repeated', () => gate.promise), 'ETIMEDOUT'
+    )));
+    gates[0].resolve();
+    await delay(0);
+    await checkCode(scheduler.run('X:/folder/repeated/child', async () => 'wrong'), 'ETIMEDOUT');
+    gates[1].resolve();
+    await delay(0);
+    assert.equal(await scheduler.run('X:/folder/repeated/child', async () => 'ok'), 'ok');
+});
+
+await test('Windows aliases cannot bypass stalled-path identity', async () => {
+    if (process.platform !== 'win32') return;
+    const scheduler = new FolderLookupCoordinator({
+        poolSize: 4, timeoutMs: 25, queueTimeoutMs: 70
+    });
+    const gate = deferred();
+    await checkCode(scheduler.run('X:/Allowed/Project', () => gate.promise), 'ETIMEDOUT');
+    await checkCode(scheduler.run('x:\\allowed\\PROJECT\\child', async () => 'wrong'), 'ETIMEDOUT');
+    await checkCode(scheduler.run('X:\\ALLOWED\\project', async () => 'wrong'), 'ETIMEDOUT');
+    assert.equal(await scheduler.run('X:/Allowed/sibling', async () => 'ok'), 'ok');
+    gate.resolve();
+    await delay(0);
+    assert.equal(await scheduler.run('x:/allowed/project/child', async () => 'ok'), 'ok');
+});
+
+await test('Windows UNC aliases share timeout identity', async () => {
+    if (process.platform !== 'win32') return;
+    const scheduler = new FolderLookupCoordinator({ poolSize: 4, timeoutMs: 25 });
+    const gate = deferred();
+    await checkCode(scheduler.run('\\\\SERVER\\Share\\Slow', () => gate.promise), 'ETIMEDOUT');
+    await checkCode(scheduler.run('\\\\server\\share\\SLOW\\child', async () => 'wrong'), 'ETIMEDOUT');
+    gate.resolve();
+    await delay(0);
+});
+
 console.log('PASS lookup scheduler regression suite');

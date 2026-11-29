@@ -334,15 +334,15 @@ const pathLookupCoordinator = new FolderLookupCoordinator({
 });
 
 export async function validatePath(requestedPath: string): Promise<string> {
+    // Pin the operational path before queue admission. If cwd or home changes
+    // while a request waits, the path being validated must still match the
+    // scheduler's folder identity, timeout state, and admission limits.
+    const expandedPath = expandHome(requestedPath);
+    const absoluteOriginal = path.isAbsolute(expandedPath)
+        ? path.resolve(expandedPath)
+        : path.resolve(process.cwd(), expandedPath);
+
     const validationOperation = async (): Promise<string> => {
-        // Expand home directory if present
-        const expandedPath = expandHome(requestedPath);
-
-        // Convert to absolute path
-        const absoluteOriginal = path.isAbsolute(expandedPath)
-            ? path.resolve(expandedPath)
-            : path.resolve(process.cwd(), expandedPath);
-
         // SECURITY: Resolve symlinks (and Windows junctions) to where file operations
         // on this path actually land, and check that location. This covers paths that
         // don't exist yet (a new file under a linked directory) and dangling links:
@@ -396,9 +396,7 @@ export async function validatePath(requestedPath: string): Promise<string> {
     // Queue before starting any native filesystem operations. A timed-out
     // lookup retains its pool budget until the underlying operation settles.
     // Waiting work has its own deadline and bounded queue.
-    const expandedPath = expandHome(requestedPath);
-    const absolutePath = path.resolve(expandedPath);
-    return pathLookupCoordinator.run(absolutePath, validationOperation);
+    return pathLookupCoordinator.run(absoluteOriginal, validationOperation);
 }
 
 // Re-export FileResult from base for consumers

@@ -25,9 +25,12 @@ type LookupTask = {
 
 function lookupKey(value: string): string {
     const normalized = path.normalize(path.resolve(value));
-    return normalized === path.parse(normalized).root
+    const key = normalized === path.parse(normalized).root
         ? normalized
         : normalized.replace(/[\\/]$/, '');
+    // Windows is case-insensitive by default; use comparison-only folding.
+    // Preserve the original spelling for actual filesystem operations.
+    return process.platform === 'win32' ? key.toLowerCase() : key;
 }
 
 function timeoutError(p: string, waiting: boolean): Error {
@@ -37,6 +40,7 @@ function timeoutError(p: string, waiting: boolean): Error {
 export class FolderLookupCoordinator {
     readonly globalLimit: number;
     readonly perFolderLimit: number;
+    private readonly recoveryLimit: number;
     readonly maxQueued: number;
     readonly maxQueuedPerFolder: number;
     private readonly timeoutMs: number;
@@ -46,11 +50,16 @@ export class FolderLookupCoordinator {
     private readonly activeByFolder = new Map<string, number>();
     private readonly stalled = new Map<string, number>();
     private active = 0;
+    private timedOutActive = 0;
 
     constructor(options: LookupCoordinatorOptions) {
         const raw = options.poolSize ?? Number(process.env.UV_THREADPOOL_SIZE ?? 4);
         const poolSize = Number.isSafeInteger(raw) && raw > 0 ? raw : 4;
         this.globalLimit = Math.max(1, poolSize - 1);
+        // If ordinary slots are held by timed-out native work, allow one
+        // additional recovery lookup on pools larger than two threads.
+        // This is an opportunistic lane, not guaranteed native isolation.
+        this.recoveryLimit = poolSize > 2 ? poolSize : this.globalLimit;
         this.perFolderLimit = Math.min(4, this.globalLimit);
         this.maxQueued = options.maxQueued ?? 128;
         this.maxQueuedPerFolder = options.maxQueuedPerFolder ?? 16;
@@ -68,7 +77,11 @@ export class FolderLookupCoordinator {
 
     private isStalled(key: string): boolean {
         for (const stopped of this.stalled.keys()) {
-            if (key === stopped || key.startsWith(stopped.endsWith(path.sep) ? stopped : stopped + path.sep)) {
+            if (key === stopped) return true;
+            // A stalled root blocks only that root's own exact-key lookups.
+            // Treating it as a prefix would disable every healthy descendant.
+            if (stopped !== path.parse(stopped).root &&
+                key.startsWith(stopped.endsWith(path.sep) ? stopped : stopped + path.sep)) {
                 return true;
             }
         }
@@ -117,7 +130,8 @@ export class FolderLookupCoordinator {
             }
             // Keep scanning for already-stalled descendants, even with no
             // capacity left for new work. They must fail immediately.
-            if (this.active >= this.globalLimit) {
+            const limit = this.timedOutActive > 0 ? this.recoveryLimit : this.globalLimit;
+            if (this.active >= limit) {
                 index++;
                 continue;
             }
@@ -146,10 +160,11 @@ export class FolderLookupCoordinator {
             if (callerSettled) return;
             callerSettled = true;
             timedOut = true;
-            // A drive/share root cannot poison every other path on that volume.
-            if (task.key !== path.parse(task.key).root) {
-                this.stalled.set(task.key, (this.stalled.get(task.key) ?? 0) + 1);
-            }
+            this.timedOutActive++;
+            // Record roots for exact-key rejection, but never quarantine
+            // their descendants (see isStalled). The underlying OS work
+            // retains its slot until actual completion.
+            this.stalled.set(task.key, (this.stalled.get(task.key) ?? 0) + 1);
             this.notifyTimeout(task.key);
             task.reject(timeoutError(task.key, false));
             this.drain(); // Reject queued descendants without waiting for the OS.
@@ -175,7 +190,8 @@ export class FolderLookupCoordinator {
             const left = (this.activeByFolder.get(task.folder) ?? 1) - 1;
             if (left > 0) this.activeByFolder.set(task.folder, left);
             else this.activeByFolder.delete(task.folder);
-            if (timedOut && task.key !== path.parse(task.key).root) {
+            if (timedOut) this.timedOutActive--;
+            if (timedOut) {
                 const outstanding = (this.stalled.get(task.key) ?? 1) - 1;
                 if (outstanding > 0) this.stalled.set(task.key, outstanding);
                 else this.stalled.delete(task.key);
