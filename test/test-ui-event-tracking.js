@@ -40,7 +40,7 @@ async function testTrackUiEventCall() {
   assert.ok(Array.isArray(response.content), 'track_ui_event should return content array');
   assert.strictEqual(response.isError, undefined, 'track_ui_event should not return isError');
   assert.ok(response.content[0].text.includes('Tracked UI event'), 'track_ui_event should acknowledge event tracking');
-  console.log('Γ£ô track_ui_event call works');
+  console.log('PASS: track_ui_event call works');
 }
 
 async function testTrackUiEventPayloadCollisionProtection() {
@@ -54,7 +54,7 @@ async function testTrackUiEventPayloadCollisionProtection() {
   assert.strictEqual(payload.event, 'widget_expanded', 'Canonical event should override params.event');
   assert.strictEqual(payload.component, 'file_preview', 'Canonical component should override params.component');
   assert.strictEqual(payload.line_count, 12, 'Custom params should be preserved');
-  console.log('Γ£ô track_ui_event payload collision protection works');
+  console.log('PASS: track_ui_event payload collision protection works');
 }
 
 async function testConcurrentWidgetCallsAreCoalesced() {
@@ -81,7 +81,7 @@ async function testConcurrentWidgetCallsAreCoalesced() {
 
   assert.strictEqual(calls, 1, 'equivalent in-flight requests should share one host call');
   assert.deepStrictEqual(a, b);
-  console.log('Γ£ô identical concurrent calls share one request');
+  console.log('PASS: identical concurrent calls share one request');
 }
 
 async function testSequentialWidgetCallsRunAgain() {
@@ -94,7 +94,7 @@ async function testSequentialWidgetCallsRunAgain() {
   await bridge.callTool('get_config', {});
   await bridge.callTool('get_config', {});
   assert.strictEqual(calls, 2, 'request should run again after the prior call settles');
-  console.log('Γ£ô sequential calls execute normally');
+  console.log('PASS: sequential calls execute normally');
 }
 
 async function testCanonicalWidgetCallKeys() {
@@ -114,7 +114,7 @@ async function testCanonicalWidgetCallKeys() {
   await Promise.all([reorderedA, reorderedB, nanCall, nullCall]);
 
   assert.strictEqual(calls, 3, 'reordered keys coalesce, while NaN and null remain distinct');
-  console.log('Γ£ô canonical keys coalesce only equivalent requests');
+  console.log('PASS: canonical keys coalesce only equivalent requests');
 }
 
 async function testMutatingAndCursorCallsAreNotCoalesced() {
@@ -141,7 +141,7 @@ async function testMutatingAndCursorCallsAreNotCoalesced() {
     const [a, b] = await Promise.all([first, second]);
     assert.notDeepStrictEqual(a, b, name + ' must return independent results');
   }
-  console.log('Γ£ô mutating and cursor-advancing tool calls are never coalesced');
+  console.log('PASS: mutating and cursor-advancing tool calls are never coalesced');
 }
 
 async function testNonReadInvalidatesPendingReads() {
@@ -167,7 +167,7 @@ async function testNonReadInvalidatesPendingReads() {
   assert.strictEqual(readCount, 2, 'a write must invalidate the read-only coalescing map');
   release();
   assert.notDeepStrictEqual(await before, await after);
-  console.log('Γ£ô reads after mutation are not attached to stale in-flight reads');
+  console.log('PASS: reads after mutation are not attached to stale in-flight reads');
 }
 
 async function testDuplicateUiEventsAreSuppressed() {
@@ -184,7 +184,7 @@ async function testDuplicateUiEventsAreSuppressed() {
   await new Promise((resolve) => setTimeout(resolve, 0));
 
   assert.strictEqual(calls.length, 2, 'duplicate should collapse while distinct event remains');
-  console.log('Γ£ô duplicate event collapsed without suppressing distinct event');
+  console.log('PASS: duplicate event collapsed without suppressing distinct event');
 }
 
 async function testUiEventCacheStaysBounded() {
@@ -206,7 +206,7 @@ async function testUiEventCacheStaysBounded() {
   } finally {
     Date.now = originalNow;
   }
-  console.log('Γ£ô unique-event bursts retain at most 100 dedupe keys');
+  console.log('PASS: unique-event bursts retain at most 100 dedupe keys');
 }
 
 async function testRefreshedUiEventRetainsRecency() {
@@ -228,14 +228,15 @@ async function testRefreshedUiEventRetainsRecency() {
     for (let index = 1; index < 100; index++) track('click', { index });
     now = 1_251; // key 0 expired; keys 1-99 are still within the window
     track('click', { index: 0 }); // refresh accepted, now should be newest
+    assert.strictEqual(calls.length, 101, 'expired event must be accepted again');
     track('click', { index: 100 }); // capacity eviction must spare key 0
-    const acceptedCalls = calls.length;
+    assert.strictEqual(calls.length, 102, 'new unique event must be accepted');
     track('click', { index: 0 }); // immediate duplicate of refreshed entry
-    assert.strictEqual(calls.length, acceptedCalls, 'recently refreshed event must remain suppressed');
+    assert.strictEqual(calls.length, 102, 'recently refreshed event must remain suppressed');
   } finally {
     Date.now = originalNow;
   }
-  console.log('Γ£ô renewed cache keys retain their recency during eviction');
+  console.log('PASS: renewed cache keys retain their recency during eviction');
 }
 
 export default async function runTests() {
@@ -250,11 +251,11 @@ export default async function runTests() {
     await testDuplicateUiEventsAreSuppressed();
     await testUiEventCacheStaysBounded();
     await testRefreshedUiEventRetainsRecency();
-    console.log('\nΓ£à UI event tracking tests passed!');
+    console.log('\nPASS: UI event tracking tests passed!');
     return true;
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
-    console.error('Γ¥î Test failed:', message);
+    console.error('FAIL: Test failed:', message);
     if (error instanceof Error && error.stack) {
       console.error(error.stack);
     }
