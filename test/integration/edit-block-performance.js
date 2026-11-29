@@ -9,12 +9,14 @@
 
 import assert from 'assert';
 import fs from 'fs/promises';
+import os from 'os';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { performance } from 'perf_hooks';
 
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
+import { isTestHome } from '../helpers/test-env.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -26,7 +28,7 @@ const README_LINES = README_TEXT
   .filter((line) => line.length > 0 && !line.startsWith('!['));
 assert.ok(README_LINES.length > 0, 'README fixture source should contain usable text lines');
 
-const TEST_DIR = path.join(__dirname, 'test_edit_block_performance');
+const TEST_DIR = path.join(os.homedir(), 'edit-block-performance');
 const LARGE_FILE_LINES = 1500;
 const READ_LINE_LIMIT = 200;
 const PERFORMANCE_LIMITS_MS = {
@@ -834,6 +836,11 @@ async function teardown(client, originalConfig) {
 }
 
 async function main() {
+  assert.ok(
+    isTestHome(),
+    'Run this integration test through test/integration/run-all-integration-tests.js (npm run test:integration) so it cannot modify the real user config.'
+  );
+
   console.log('===== Edit Block Large-File Performance Integration Test =====');
   const mcp = await createMcpClient();
   const originalConfig = await setup(mcp.client);
