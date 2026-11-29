@@ -102,4 +102,34 @@ await test('a stalled drive root does not poison every descendant', async () => 
     gate.resolve();
 });
 
+await test('one slow folder cannot monopolize global waiting capacity', async () => {
+    const scheduler = new FolderLookupCoordinator({
+        poolSize: 6, timeoutMs: 500, queueTimeoutMs: 500,
+        maxQueued: 6, maxQueuedPerFolder: 2
+    });
+    const gates = Array.from({ length: 4 }, deferred);
+    const running = gates.map((gate, i) => scheduler.run('X:/saturated/' + i, () => gate.promise));
+    const queued = [
+        scheduler.run('X:/saturated/queued1', async () => 1),
+        scheduler.run('X:/saturated/queued2', async () => 2)
+    ];
+    await checkCode(scheduler.run('X:/saturated/overflow', async () => 3), 'EBUSY');
+    assert.equal(await scheduler.run('X:/another-folder/healthy', async () => 7), 7);
+    gates.forEach((gate, i) => gate.resolve(i));
+    assert.deepEqual(await Promise.all(queued), [1, 2]);
+    await Promise.all(running);
+});
+
+await test('telemetry callback failure cannot break timeout cleanup', async () => {
+    const scheduler = new FolderLookupCoordinator({
+        poolSize: 2, timeoutMs: 25,
+        onTimeout: () => { throw new Error('telemetry sink unavailable'); }
+    });
+    const gate = deferred();
+    await checkCode(scheduler.run('X:/stalled/first', () => gate.promise), 'ETIMEDOUT');
+    gate.resolve();
+    await delay(0);
+    assert.equal(await scheduler.run('X:/healthy/second', async () => 'alive'), 'alive');
+});
+
 console.log('PASS lookup scheduler regression suite');

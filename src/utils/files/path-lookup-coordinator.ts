@@ -10,6 +10,7 @@ export interface LookupCoordinatorOptions {
     queueTimeoutMs?: number;
     poolSize?: number;
     maxQueued?: number;
+    maxQueuedPerFolder?: number;
     onTimeout?: (requestedPath: string) => void;
 }
 
@@ -37,6 +38,7 @@ export class FolderLookupCoordinator {
     readonly globalLimit: number;
     readonly perFolderLimit: number;
     readonly maxQueued: number;
+    readonly maxQueuedPerFolder: number;
     private readonly timeoutMs: number;
     private readonly queueTimeoutMs: number;
     private readonly onTimeout?: (requestedPath: string) => void;
@@ -51,7 +53,9 @@ export class FolderLookupCoordinator {
         this.globalLimit = Math.max(1, poolSize - 1);
         this.perFolderLimit = Math.min(4, this.globalLimit);
         this.maxQueued = options.maxQueued ?? 128;
+        this.maxQueuedPerFolder = options.maxQueuedPerFolder ?? 16;
         if (!Number.isInteger(this.maxQueued) || this.maxQueued < 1 ||
+            !Number.isInteger(this.maxQueuedPerFolder) || this.maxQueuedPerFolder < 1 ||
             !Number.isFinite(options.timeoutMs) || options.timeoutMs <= 0 ||
             !Number.isFinite(options.queueTimeoutMs ?? options.timeoutMs) ||
             (options.queueTimeoutMs ?? options.timeoutMs) <= 0) {
@@ -75,7 +79,10 @@ export class FolderLookupCoordinator {
         if (this.isStalled(key)) {
             return Promise.reject(timeoutError(requestedPath, false));
         }
-        if (this.queued.length >= this.maxQueued) {
+        const folder = lookupKey(path.dirname(key));
+        // A single stalled folder cannot consume every global waiting slot.
+        if (this.queued.length >= this.maxQueued ||
+            this.queued.filter(task => task.folder === folder).length >= this.maxQueuedPerFolder) {
             return Promise.reject(Object.assign(
                 new Error('Path validation queue full; retry after pending lookups complete'),
                 { code: 'EBUSY' }
@@ -83,7 +90,7 @@ export class FolderLookupCoordinator {
         }
         return new Promise<T>((resolve, reject) => {
             const task: LookupTask = {
-                key, folder: lookupKey(path.dirname(key)), work,
+                key, folder, work,
                 resolve: value => resolve(value as T), reject
             };
             task.queueTimer = setTimeout(() => {
