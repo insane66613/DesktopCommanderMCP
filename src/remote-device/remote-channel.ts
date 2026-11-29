@@ -245,6 +245,14 @@ export class RemoteChannel {
     /** Re-entrancy guard: on a wedged socket each track() buffers for the full
      * 10s push timeout, so 10s health ticks would stack pushes. */
     private isTrackingPresence = false;
+    /** An acknowledged Presence belongs to one channel and one join generation.
+     * DB readiness retries must not publish duplicate Presence, but a rejoin
+     * always requires a new ACK. */
+    private presenceAcknowledgedChannel: RealtimeChannel | null = null;
+    private presenceAcknowledgedJoinEpoch = -1;
+    private joinEpoch = 0;
+    private readinessRetryAttempt = 0;
+    private nextReadinessRetryAt = 0;
 
     // Track last device status to prevent duplicate log messages
     private lastDeviceStatus: 'online' | 'offline' = 'offline';
@@ -621,19 +629,32 @@ export class RemoteChannel {
 
         for (let attempt = 1; attempt <= attempts; attempt++) {
             if (!this.channel || this.channel.state !== 'joined') return;
+            const joinedChannel = this.channel;
+            const epoch = this.joinEpoch;
             let status: string;
-            try {
-                status = await this.channel.track({
-                    device_id: this.deviceId,
-                    device_name: this.deviceName,
-                    app_version: VERSION,
-                    platform: process.platform
-                });
-            } catch (trackErr: any) {
-                status = `threw: ${trackErr?.message}`;
+            if (this.presenceAcknowledgedChannel === joinedChannel &&
+                this.presenceAcknowledgedJoinEpoch === epoch) {
+                // The provider already acknowledged Presence. Only DB writes
+                // need retrying; re-tracking adds duplicate provider traffic.
+                status = 'ok';
+            } else {
+                try {
+                    status = await joinedChannel.track({
+                        device_id: this.deviceId,
+                        device_name: this.deviceName,
+                        app_version: VERSION,
+                        platform: process.platform
+                    });
+                } catch (trackErr: any) {
+                    status = `threw: ${trackErr?.message}`;
+                }
             }
+            if (this.channel !== joinedChannel || this.joinEpoch !== epoch ||
+                joinedChannel.state !== 'joined' || this.shuttingDown) return;
 
             if (status === 'ok') {
+                this.presenceAcknowledgedChannel = joinedChannel;
+                this.presenceAcknowledgedJoinEpoch = epoch;
                 // `presenceTracked` is not "track() said ok" — isReachable()
                 // reads it as "this device receives commands", and the heartbeat
                 // consults isReachable() directly rather than waiting for the
@@ -668,10 +689,25 @@ export class RemoteChannel {
                     captureRemote('remote_channel_readiness_write_failed', {
                         capabilityWritten, statusWritten
                     }).catch(() => { });
+                    // Back off only durable readiness writes; keep the
+                    // acknowledged Presence cached for this channel epoch.
+                    this.readinessRetryAttempt++;
+                    this.nextReadinessRetryAt = performance.now() +
+                        Math.min(120_000, 5_000 * 2 ** Math.min(this.readinessRetryAttempt - 1, 5))
+                        * (0.5 + Math.random());
                     return;
                 }
 
+                if (this.channel !== joinedChannel || this.joinEpoch !== epoch ||
+                    joinedChannel.state !== 'joined' || this.shuttingDown) return;
                 this.presenceTracked = true;
+                // Once the durable row is ready, release the ACK shortcut.
+                // A later genuine Presence loss on this same joined channel
+                // must call track() again, not resurrect a cached ACK.
+                this.presenceAcknowledgedChannel = null;
+                this.presenceAcknowledgedJoinEpoch = -1;
+                this.readinessRetryAttempt = 0;
+                this.nextReadinessRetryAt = 0;
                 this.presenceFailureStartedAt = null;
                 console.log(`👋 Presence tracked (device ${this.deviceId} visible as online)`);
                 // Reconnect attempts preceding this join (0 on a first join).
@@ -834,6 +870,13 @@ export class RemoteChannel {
                     console.debug(`[DEBUG] Channel subscription status: ${status}${err ? ' (error: ' + (err?.message || err) + ')' : ''} — ${this.connState()}`);
 
                     if (status === 'SUBSCRIBED') {
+                        // realtime-js may rejoin an existing channel object.
+                        // Invalidate the previous join's acknowledgement.
+                        this.joinEpoch++;
+                        this.presenceAcknowledgedChannel = null;
+                        this.presenceAcknowledgedJoinEpoch = -1;
+                        this.readinessRetryAttempt = 0;
+                        this.nextReadinessRetryAt = 0;
                         const recovered = this.reconnectAttempt;
                         this.reconnectAttempt = 0;
                         this.lastHeartbeatOkAt = performance.now(); // a fresh join is proof of life too
@@ -1082,8 +1125,9 @@ export class RemoteChannel {
             // lands the dashboard shows this device offline, and if track()
             // already failed its retries the capability is withdrawn too, so
             // the server fails every dispatch to it fast.
-            if (!this.presenceTracked && this.deviceId && !this.isTrackingPresence) {
-                console.debug('[DEBUG] Channel joined but presence not tracked — retrying track()');
+            if (!this.presenceTracked && this.deviceId && !this.isTrackingPresence &&
+                performance.now() >= this.nextReadinessRetryAt) {
+                console.debug('[DEBUG] Channel joined but not ready — retrying Presence/DB readiness');
                 this.trackPresenceWithRetry(0, 1).catch(() => { /* logged inside */ });
             }
             return;

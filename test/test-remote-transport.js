@@ -736,6 +736,72 @@ await test('a status write nothing answers cannot keep presence from being publi
     + `presence tracked ${rc.presenceTracked}. The health check retries presence only once that publish returns.`);
 });
 
+// Presence ACK is channel-epoch-specific and independent of durable row writes.
+await test('Presence ACK survives a failed readiness write without duplicate track()', async () => {
+  const { rc } = makeRemoteChannel();
+  let published = 0;
+  let writeAttempts = 0;
+  rc.channel = { state: 'joined', track: async () => { published++; return 'ok'; } };
+  rc.setTransportCapable = async () => (++writeAttempts > 1);
+  rc.queueStatusWrite = async () => true;
+  rc.localExecutorProbe = () => true;
+  rc.recoverPendingCalls = async () => {};
+  await rc.trackPresenceInner(0, 1);
+  assert(!rc.presenceTracked, 'a failed DB write must keep readiness false');
+  assert(published === 1, 'first call must publish Presence once');
+  assert(rc.nextReadinessRetryAt > performance.now(), 'readiness retry should back off');
+  await rc.trackPresenceInner(0, 1);
+  assert(rc.presenceTracked, 'DB-only retry should recover readiness');
+  assert(published === 1, 'DB-only retry must not republish Presence');
+  assert(rc.nextReadinessRetryAt === 0, 'successful DB recovery must clear the retry timer');
+});
+
+await test('a new joined channel must publish fresh Presence', async () => {
+  const { rc } = makeRemoteChannel();
+  let published = 0;
+  rc.setTransportCapable = async () => true;
+  rc.queueStatusWrite = async () => true;
+  rc.localExecutorProbe = () => true;
+  rc.recoverPendingCalls = async () => {};
+  rc.channel = { state: 'joined', track: async () => { published++; return 'ok'; } };
+  await rc.trackPresenceInner(0, 1);
+  rc.channel = { state: 'joined', track: async () => { published++; return 'ok'; } };
+  rc.joinEpoch++;
+  await rc.trackPresenceInner(0, 1);
+  assert(published === 2 && rc.presenceTracked, 'new channel must republish Presence');
+});
+
+await test('late Presence ACK cannot certify superseded channel', async () => {
+  const { rc } = makeRemoteChannel();
+  let releaseAck;
+  rc.channel = { state: 'joined', track: () => new Promise(resolve => { releaseAck = resolve; }) };
+  rc.setTransportCapable = async () => true;
+  rc.queueStatusWrite = async () => true;
+  const pending = rc.trackPresenceInner(0, 1);
+  rc.channel = { state: 'joined', track: async () => 'ok' };
+  rc.joinEpoch++;
+  releaseAck('ok');
+  await pending;
+  assert(!rc.presenceTracked, 'superseded ACK must not mark a new channel reachable');
+});
+
+await test('late DB readiness after rejoin cannot certify old channel', async () => {
+  const { rc } = makeRemoteChannel();
+  let unblock;
+  rc.channel = { state: 'joined', track: async () => 'ok' };
+  rc.setTransportCapable = () => new Promise(resolve => { unblock = resolve; });
+  rc.queueStatusWrite = async () => true;
+  const pending = rc.trackPresenceInner(0, 1);
+  // Allow async callbacks to reach the deferred capability write.
+  for (let i = 0; i < 5 && !unblock; i++) await Promise.resolve();
+  assert(typeof unblock === 'function', 'readiness write must start before rejoin');
+  rc.channel = { state: 'joined', track: async () => 'ok' };
+  rc.joinEpoch++;
+  unblock(true);
+  await pending;
+  assert(!rc.presenceTracked, 'old DB write must not grant new-channel readiness');
+});
+
 // --- 7. Shutdown ------------------------------------------------------------
 // setOffline()'s durable write is the final word on status, so nothing may race
 // or outlast it — device.ts force-exits 5s after the signal.
