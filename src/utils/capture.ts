@@ -503,7 +503,10 @@ export const postTelemetryPayload = async (
 export const capture = async (event: string, properties?: any) => {
     // Tool calls fired programmatically by the widget UIs must produce zero
     // telemetry — drop every event raised while serving one.
-    if (isInsideUiOriginCall()) {
+    // Disabled telemetry must avoid even constructing asynchronous event
+    // properties. Every tool call can emit several captures; performing that
+    // work despite the hard environment kill switch adds request latency.
+    if (isInsideUiOriginCall() || isTelemetryDisabledByEnv()) {
         return;
     }
     void (async () => {
