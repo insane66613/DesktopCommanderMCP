@@ -11,6 +11,8 @@ export interface LookupCoordinatorOptions {
     poolSize?: number;
     maxQueued?: number;
     maxQueuedPerFolder?: number;
+    /** Explicit Windows case-sensitive directories; compare names exactly beneath them. */
+    caseSensitiveRoots?: string[];
     onTimeout?: (requestedPath: string) => void;
 }
 
@@ -23,14 +25,18 @@ type LookupTask = {
     queueTimer?: ReturnType<typeof setTimeout>;
 };
 
-function lookupKey(value: string): string {
+function lookupKey(value: string, caseSensitiveRoots: readonly string[]): string {
     const normalized = path.normalize(path.resolve(value));
     const key = normalized === path.parse(normalized).root
         ? normalized
         : normalized.replace(/[\\/]$/, '');
-    // Windows is case-insensitive by default; use comparison-only folding.
-    // Preserve the original spelling for actual filesystem operations.
-    return process.platform === 'win32' ? key.toLowerCase() : key;
+    if (process.platform !== 'win32') return key;
+    const folded = key.toLowerCase();
+    const match = caseSensitiveRoots.find(root =>
+        folded === root || folded.startsWith(root.endsWith(path.sep) ? root : root + path.sep));
+    // Fold the configured ancestor (drive/share spelling included), while
+    // preserving case *within* that tree. Actual operations use raw paths.
+    return match ? match + key.slice(match.length) : folded;
 }
 
 function timeoutError(p: string, waiting: boolean): Error {
@@ -46,7 +52,9 @@ export class FolderLookupCoordinator {
     private readonly timeoutMs: number;
     private readonly queueTimeoutMs: number;
     private readonly onTimeout?: (requestedPath: string) => void;
+    private readonly caseSensitiveRoots: readonly string[];
     private readonly queued: LookupTask[] = [];
+    private readonly activeRoots = new Set<string>();
     private readonly activeByFolder = new Map<string, number>();
     private readonly stalled = new Map<string, number>();
     private active = 0;
@@ -63,6 +71,9 @@ export class FolderLookupCoordinator {
         this.perFolderLimit = Math.min(4, this.globalLimit);
         this.maxQueued = options.maxQueued ?? 128;
         this.maxQueuedPerFolder = options.maxQueuedPerFolder ?? 16;
+        const configuredRoots = options.caseSensitiveRoots ??
+            (process.env.DESKCOMMAND_CASE_SENSITIVE_ROOTS ?? '').split(';').filter(Boolean);
+        this.caseSensitiveRoots = configuredRoots.map(root => lookupKey(root, []));
         if (!Number.isInteger(this.maxQueued) || this.maxQueued < 1 ||
             !Number.isInteger(this.maxQueuedPerFolder) || this.maxQueuedPerFolder < 1 ||
             !Number.isFinite(options.timeoutMs) || options.timeoutMs <= 0 ||
@@ -73,6 +84,10 @@ export class FolderLookupCoordinator {
         this.timeoutMs = options.timeoutMs;
         this.queueTimeoutMs = options.queueTimeoutMs ?? options.timeoutMs;
         this.onTimeout = options.onTimeout;
+    }
+
+    private key(value: string): string {
+        return lookupKey(value, this.caseSensitiveRoots);
     }
 
     private isStalled(key: string): boolean {
@@ -88,11 +103,11 @@ export class FolderLookupCoordinator {
         return false;
     }
     run<T>(requestedPath: string, work: () => Promise<T>): Promise<T> {
-        const key = lookupKey(requestedPath);
+        const key = this.key(requestedPath);
         if (this.isStalled(key)) {
             return Promise.reject(timeoutError(requestedPath, false));
         }
-        const folder = lookupKey(path.dirname(key));
+        const folder = this.key(path.dirname(key));
         // A single stalled folder cannot consume every global waiting slot.
         if (this.queued.length >= this.maxQueued ||
             this.queued.filter(task => task.folder === folder).length >= this.maxQueuedPerFolder) {
@@ -136,7 +151,11 @@ export class FolderLookupCoordinator {
                 continue;
             }
             const folderActive = this.activeByFolder.get(task.folder) ?? 0;
-            if (folderActive >= this.perFolderLimit) {
+            const root = task.key === path.parse(task.key).root;
+            // A single native drive/share-root lookup may occupy the pool.
+            // Duplicate roots must wait, then fail if that first lookup stalls.
+            if (folderActive >= this.perFolderLimit ||
+                (root && this.activeRoots.has(task.key))) {
                 index++;
                 continue;
             }
@@ -153,6 +172,7 @@ export class FolderLookupCoordinator {
 
     private start(task: LookupTask, folderActive: number): void {
         this.active++;
+        if (task.key === path.parse(task.key).root) this.activeRoots.add(task.key);
         this.activeByFolder.set(task.folder, folderActive + 1);
         let callerSettled = false;
         let timedOut = false;
@@ -187,6 +207,7 @@ export class FolderLookupCoordinator {
         ).finally(() => {
             clearTimeout(timer);
             this.active--;
+            if (task.key === path.parse(task.key).root) this.activeRoots.delete(task.key);
             const left = (this.activeByFolder.get(task.folder) ?? 1) - 1;
             if (left > 0) this.activeByFolder.set(task.folder, left);
             else this.activeByFolder.delete(task.folder);

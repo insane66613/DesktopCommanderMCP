@@ -216,4 +216,35 @@ await test('Windows UNC aliases share timeout identity', async () => {
     await delay(0);
 });
 
+await test('duplicate drive-root bursts admit only one native lookup', async () => {
+    const scheduler = new FolderLookupCoordinator({ poolSize: 4, timeoutMs: 30, queueTimeoutMs: 200 });
+    const root = process.platform === 'win32' ? 'X:\\' : '/';
+    const gate = deferred();
+    let entered = 0;
+    const first = scheduler.run(root, () => { entered++; return gate.promise; });
+    const later = Array.from({ length: 2 }, () => scheduler.run(root, async () => { entered++; return 'unexpected'; }));
+    assert.equal(entered, 0, 'tasks begin on next microtask');
+    await checkCode(first, 'ETIMEDOUT');
+    await Promise.all(later.map(p => checkCode(p, 'ETIMEDOUT')));
+    assert.equal(entered, 1, 'only one native root lookup admitted');
+    assert.equal(await scheduler.run(root + 'healthy/file', async () => 'works'), 'works');
+    gate.resolve();
+    await delay(0);
+    assert.equal(await scheduler.run(root, async () => 'recovered'), 'recovered');
+});
+
+await test('explicit Windows case-sensitive trees preserve distinct names', async () => {
+    if (process.platform !== 'win32') return;
+    const scheduler = new FolderLookupCoordinator({
+        poolSize: 4, timeoutMs: 30, caseSensitiveRoots: ['X:/CaseSensitive']
+    });
+    const gate = deferred();
+    await checkCode(scheduler.run('X:/CaseSensitive/Foo', () => gate.promise), 'ETIMEDOUT');
+    await checkCode(scheduler.run('X:/CaseSensitive/Foo/child', async () => 'wrong'), 'ETIMEDOUT');
+    await checkCode(scheduler.run('x:\\casesensitive\\Foo\\child', async () => 'wrong'), 'ETIMEDOUT');
+    assert.equal(await scheduler.run('X:/CaseSensitive/foo/child', async () => 'independent'), 'independent');
+    gate.resolve();
+    await delay(0);
+});
+
 console.log('PASS lookup scheduler regression suite');
