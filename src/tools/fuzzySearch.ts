@@ -85,4 +85,7 @@ function captureFuzzySearchMetrics(metrics: FuzzySearchMetrics): void {
     if (metrics.iterative) {
         capture('fuzzy_search_iterative_metrics', metrics.iterative);
     }
+    if (metrics.refinement) {
+        capture('fuzzy_search_line_refinement_metrics', metrics.refinement);
+    }
 }
