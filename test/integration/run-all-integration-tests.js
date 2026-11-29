@@ -6,6 +6,8 @@
  */
 
 import { spawn } from 'child_process';
+import { randomBytes } from 'node:crypto';
+import { writeFileSync } from 'node:fs';
 import fs from 'fs/promises';
 import path from 'path';
 import { fileURLToPath } from 'url';
@@ -20,6 +22,11 @@ function runTestFile(testFile) {
     const startedAt = Date.now();
     // Every test file gets its own temporary home, so none can touch the real config
     const testEnv = createTestEnv();
+    // Bind privileged integration fixtures to the runner's actual temporary home.
+    const token = randomBytes(32).toString('hex');
+    writeFileSync(path.join(testEnv.home, '.dc-integration-runner-marker'), token, { flag: 'wx', mode: 0o600 });
+    testEnv.env.DC_INTEGRATION_RUNNER_TOKEN = token;
+    testEnv.env.DC_INTEGRATION_RUNNER_HOME = testEnv.home;
     const proc = spawn('node', [testFile], {
       cwd: __dirname,
       stdio: 'inherit',
