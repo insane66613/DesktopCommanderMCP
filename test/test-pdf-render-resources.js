@@ -48,6 +48,7 @@ const LAUNCH_TIMEOUT_MESSAGE = 'Timed out after 1 ms while waiting for the WS en
 const DC_PROFILE_PREFIX = 'desktop-commander-chrome-profile-';
 /** Puppeteer prefixes a temporary profile folder it creates itself with puppeteer_dev_chrome_profile- */
 const PUPPETEER_PROFILE_MARKER = 'puppeteer_dev_chrome_profile-';
+const PDF_LOOPBACK_RESOLVER = '--host-resolver-rules=MAP localhost 127.0.0.1';
 const SECRET_FILE = 'secret.txt';
 const SECRET = 'only the render may read this';
 /** An image in the served folder that the rendered markdown shows by its relative path */
@@ -209,6 +210,8 @@ async function testSuccessfulRender() {
     assert.deepStrictEqual(await probe, { status: 403, body: 'Forbidden' },
         'a client other than the render\'s Chrome should be refused, not handed files from the served folder');
     assert.strictEqual(address, '127.0.0.1', 'the render\'s web server should listen on the loopback interface only');
+    assert.ok(result.chromes.length > 0 && result.chromes.every(({ spawnargs }) => spawnargs.includes(PDF_LOOPBACK_RESOLVER)),
+        'Chromium must pin localhost resolution to the renderer\'s IPv4-only loopback listener');
     // The render's Chrome still gets what it asks for, e.g. the markdown's image
     const chromeResponses = result.responses.filter(({ url }) => url !== `/${SECRET_FILE}`);
     assert.deepStrictEqual(chromeResponses.filter(({ url }) => url === `/${IMAGE_FILE}`), [{ url: `/${IMAGE_FILE}`, status: 200 }],

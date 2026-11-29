@@ -35,6 +35,10 @@ const childProcessChannel = channel('child_process');
 const CHROME_EXIT_WAIT_MS = 10_000;
 /** Cookie a render's Chrome sends to its web server; nothing else gets in */
 const RENDER_COOKIE_NAME = 'desktop-commander-pdf-render';
+// md-to-pdf navigates http://localhost while our private server binds only
+// IPv4 127.0.0.1. Force Chromium's resolution for that host to the bound
+// address, avoiding IPv6 ::1 / IPv4 ambiguity without exposing new listeners.
+const PDF_LOOPBACK_HOST_RESOLVER_ARG = '--host-resolver-rules=MAP localhost 127.0.0.1';
 
 const require = createRequire(import.meta.url);
 
@@ -977,7 +981,7 @@ export async function parseMarkdownToPdf(markdown: string, options: any = {}): P
             // Chrome runs on the render's own profile whatever the caller asked for
             // (launch_options.args is dropped by resolveRender; userDataDir is overridden here)
             userDataDir: undefined,
-            args: [profile.arg],
+            args: [profile.arg, PDF_LOOPBACK_HOST_RESOLVER_ARG],
         });
         await browser.setCookie({ ...server.cookie, domain: 'localhost', path: '/', httpOnly: true });
 
