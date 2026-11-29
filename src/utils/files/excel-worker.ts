@@ -97,7 +97,11 @@ async function main() {
         port!.postMessage({type: 'startup-error', message: error instanceof Error ? error.message : String(error)});
         return;
     }
-    port!.on('message', async ({ id, operation, args }) => {
+    // One workbook operation at a time. Concurrent read-modify-write append
+    // calls must not all read the same old contents and overwrite each other.
+    let operationTail: Promise<void> = Promise.resolve();
+    port!.on('message', ({ id, operation, args }) => {
+        const execute = async (): Promise<void> => {
         try {
             let value: unknown;
             switch (operation) {
@@ -112,6 +116,8 @@ async function main() {
         } catch (error) {
             port!.postMessage({ type: 'error', id, message: error instanceof Error ? error.message : String(error), code: (error as NodeJS.ErrnoException)?.code });
         }
+        };
+        operationTail = operationTail.then(execute, execute);
     });
     port!.postMessage({type:'ready'});
 }
