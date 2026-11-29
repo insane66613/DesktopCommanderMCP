@@ -10,6 +10,8 @@ type Request = {
     signal?: AbortSignal;
     onAbort?: () => void;
     timer?: NodeJS.Timeout;
+    queueTimer?: NodeJS.Timeout;
+    dispatched?: boolean;
     id?: number;
     settled: boolean;
 };
@@ -28,6 +30,9 @@ const MAX_REQUESTS = 16;
 const configuredMs = Number(process.env.DESKTOP_COMMANDER_EXCEL_OPERATION_TIMEOUT_MS);
 const OPERATION_MS = Number.isInteger(configuredMs) && configuredMs >= 250 && configuredMs <= 600000
     ? configuredMs : 120000;
+const configuredQueueMs = Number(process.env.DESKTOP_COMMANDER_EXCEL_QUEUE_WAIT_TIMEOUT_MS);
+const QUEUE_WAIT_MS = Number.isInteger(configuredQueueMs) && configuredQueueMs >= 250 && configuredQueueMs <= 600000
+    ? configuredQueueMs : OPERATION_MS;
 let active: State | undefined;
 let retiring: Promise<number> | undefined;
 let terminationError: Error | undefined;
@@ -45,10 +50,14 @@ function settle(request: Request, error?: Error, result?: unknown): void {
     if (request.settled) return;
     request.settled = true;
     if (request.timer) clearTimeout(request.timer);
+    if (request.queueTimer) clearTimeout(request.queueTimer);
     if (request.signal && request.onAbort) request.signal.removeEventListener('abort', request.onAbort);
     reserved--;
     if (error) request.reject(error);
     else request.resolve(result);
+}
+function unrefIfIdle(): void {
+    if (active && !active.failed && !active.inFlight && !queue.length) active.worker.unref();
 }
 function rejectQueued(error: Error): void {
     const waiting = queue;
@@ -160,6 +169,8 @@ async function pump(): Promise<void> {
     if (request.settled || state.failed || state.inFlight !== request) return;
     if (request.signal?.aborted) { cancelRequest(request); return; }
     request.id = ++state.next;
+    request.dispatched = true;
+    if (request.queueTimer) { clearTimeout(request.queueTimer); request.queueTimer = undefined; }
     state.worker.ref();
     request.timer = setTimeout(() => {
         retire(state, new Error('Excel worker operation exceeded ' + OPERATION_MS +
@@ -195,6 +206,7 @@ function cancelRequest(request: Request): void {
     const index = queue.indexOf(request);
     if (index !== -1) queue.splice(index, 1);
     settle(request, abortError());
+    unrefIfIdle();
 }
 
 export function runExcelOperation<T>(
@@ -215,6 +227,18 @@ export function runExcelOperation<T>(
             operation, args, resolve, reject, signal: options?.signal, settled: false,
         };
         queue.push(request);
+        request.queueTimer = setTimeout(() => {
+            if (request.settled || request.dispatched) return;
+            const error = new Error('Excel worker queue wait exceeded ' + QUEUE_WAIT_MS +
+                'ms; no file operation was started. Retry shortly.');
+            if (active?.inFlight === request) retire(active, error, true);
+            else {
+                const position = queue.indexOf(request);
+                if (position !== -1) queue.splice(position, 1);
+                settle(request, error);
+                unrefIfIdle();
+            }
+        }, QUEUE_WAIT_MS);
         if (request.signal) {
             request.onAbort = () => cancelRequest(request);
             request.signal.addEventListener('abort', request.onAbort, { once: true });

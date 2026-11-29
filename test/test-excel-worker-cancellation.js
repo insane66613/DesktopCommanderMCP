@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { performance } from 'node:perf_hooks';
+import { spawn } from 'node:child_process';
 
 const root = await mkdtemp(join(tmpdir(), 'dc-excel-cancel-'));
 const workerSource = [
@@ -125,6 +126,20 @@ try {
         assert.equal((await queuedWrite).name, 'write-after-active-abort');
         assert.deepEqual(await names(log), ['block-read', 'write-after-active-abort']);
     }
+    // A queue wait has its own bounded deadline, independent of the operation watchdog.
+    {
+        process.env.DESKTOP_COMMANDER_EXCEL_QUEUE_WAIT_TIMEOUT_MS = '260';
+        const { client, log, marker } = await fixture('queue-wait');
+        delete process.env.DESKTOP_COMMANDER_EXCEL_QUEUE_WAIT_TIMEOUT_MS;
+        const write = client('write', ['slow-write']);
+        await waitForFile(marker);
+        const queued = client('read', ['queued-too-long']);
+        await assert.rejects(queued, /queue wait exceeded.*no file operation was started/);
+        assert.equal((await write).name, 'slow-write');
+        assert.equal((await client('write', ['write-after-queue-timeout'])).name,
+            'write-after-queue-timeout');
+        assert.deepEqual(await names(log), ['slow-write', 'write-after-queue-timeout']);
+    }
     // Canceled queued reads release admission slots before the blocked write returns.
     {
         const { client, log, marker } = await fixture('capacity');
@@ -142,10 +157,41 @@ try {
         await recovered;
         assert.deepEqual(await names(log), ['slow-write', 'write-after-capacity-recovered']);
     }
-    console.log('PASS Excel cancellation: pre-abort, queued abort, V8 busy-loop abort, unaffected writes and capacity recovery');
+    // A canceled last queue entry must unref the idle worker, allowing Node to exit.
+    {
+        const { home, log } = await fixture('idle-exit');
+        const script = join(home, 'idle-child.mjs');
+        const lines = [
+            "import assert from 'node:assert/strict';",
+            "import { runExcelOperation } from './excel-worker-client.js';",
+            "const first = runExcelOperation('write', ['first']);",
+            "const signal = new AbortController();",
+            "const queued = runExcelOperation('read', ['cancelled-last'], { signal: signal.signal });",
+            "await first; signal.abort();",
+            "await assert.rejects(queued, error => error.name === 'AbortError');",
+            "console.log('IDLE_EXIT_OK');",
+        ];
+        await writeFile(script, lines.join('\n'));
+        const result = await new Promise(resolve => {
+            const child = spawn(process.execPath, [script], { cwd: home });
+            let stdout = '', stderr = '';
+            const timer = setTimeout(() => child.kill(), 2000);
+            child.stdout.on('data', value => { stdout += value; });
+            child.stderr.on('data', value => { stderr += value; });
+            child.on('close', (code, signal) => {
+                clearTimeout(timer);
+                resolve({ code, signal, stdout, stderr });
+            });
+        });
+        assert.equal(result.code, 0, 'idle worker prevented child exit: ' + JSON.stringify(result));
+        assert.match(result.stdout, /IDLE_EXIT_OK/);
+        assert.deepEqual(await names(log), ['first']);
+    }
+    console.log('PASS Excel cancellation: pre-abort, queued abort, active-loop abort, unaffected writes, queue deadlines, idle exit and capacity recovery');
 } finally {
     delete process.env.DC_EXCEL_CANCEL_LOG;
     delete process.env.DC_EXCEL_CANCEL_STARTED;
     delete process.env.DC_EXCEL_CANCEL_READY_DELAY_MS;
+    delete process.env.DESKTOP_COMMANDER_EXCEL_QUEUE_WAIT_TIMEOUT_MS;
     await rm(root, {recursive: true, force: true});
 }
