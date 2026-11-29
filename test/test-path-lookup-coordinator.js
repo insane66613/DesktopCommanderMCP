@@ -132,4 +132,22 @@ await test('telemetry callback failure cannot break timeout cleanup', async () =
     assert.equal(await scheduler.run('X:/healthy/second', async () => 'alive'), 'alive');
 });
 
+await test('queued stalled descendant is rejected even behind a healthy waiter', async () => {
+    const scheduler = new FolderLookupCoordinator({
+        poolSize: 2, timeoutMs: 30, queueTimeoutMs: 500
+    });
+    const hung = deferred();
+    const timedOut = scheduler.run('X:/stalled/branch', () => hung.promise);
+    const healthy = scheduler.run('X:/healthy/waiter', async () => 'healthy');
+    const descendant = scheduler.run('X:/stalled/branch/child', async () => 'unexpected');
+    await checkCode(timedOut, 'ETIMEDOUT');
+    const outcome = await Promise.race([
+        descendant.then(() => 'resolved', error => error.code),
+        delay(100).then(() => 'still waiting')
+    ]);
+    assert.equal(outcome, 'ETIMEDOUT', 'do not strand stalled descendants behind a healthy queued request');
+    hung.resolve();
+    assert.equal(await healthy, 'healthy');
+});
+
 console.log('PASS lookup scheduler regression suite');

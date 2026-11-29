@@ -115,7 +115,12 @@ export class FolderLookupCoordinator {
                 task.reject(timeoutError(task.key, false));
                 continue;
             }
-            if (this.active >= this.globalLimit) return;
+            // Keep scanning for already-stalled descendants, even with no
+            // capacity left for new work. They must fail immediately.
+            if (this.active >= this.globalLimit) {
+                index++;
+                continue;
+            }
             const folderActive = this.activeByFolder.get(task.folder) ?? 0;
             if (folderActive >= this.perFolderLimit) {
                 index++;
