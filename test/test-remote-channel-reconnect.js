@@ -71,7 +71,7 @@ class FakeChannel {
   // than rejecting, so the fakes mirror that contract.
   track() {
     this.tracked = true;
-    return Promise.resolve('ok');
+    return Promise.resolve(this.client.trackResult ?? 'ok');
   }
   untrack() {
     this.tracked = false;
@@ -778,6 +778,40 @@ async function main() {
       Math.max(...rc.sleptMs.slice(-2)) >= 15_000,
       `late backoffs should reach the capped range: ${JSON.stringify(rc.sleptMs)}`
     );
+  });
+
+  await test('Presence failures retry without replacing a joined broadcast channel', async () => {
+    const { rc, client } = makeRemoteChannel();
+    await withQuietLogs(async () => {
+      await rc.createChannel();
+      await flush();
+      await flush();
+      assert.equal(rc.channel.state, 'joined');
+      assert.equal(rc.presenceTracked, true, 'initial Presence must be published');
+
+      const channel = rc.channel;
+      const rebuilds = client.realtime.rebuilds;
+      client.trackResult = 'timed out';
+      rc.presenceTracked = false; // simulate lost Presence with broadcast still joined
+
+      for (let i = 0; i < 4; i++) {
+        rc.checkConnectionHealth();
+        await flush();
+        await flush();
+      }
+      assert.equal(rc.channel, channel, 'Presence outage must not replace the usable channel');
+      assert.equal(client.realtime.rebuilds, rebuilds, 'Presence outage must not force a WebSocket rebuild');
+      assert.equal(rc.presenceTracked, false, 'failed track() must not advertise readiness');
+      assert.equal(rc.transportCapableWritten, true, 'previous capability survives a short Presence-only failure');
+
+      client.trackResult = 'ok';
+      rc.checkConnectionHealth();
+      await flush();
+      await flush();
+      assert.equal(rc.presenceTracked, true, 'the next health check must restore Presence readiness');
+      assert.equal(rc.channel, channel, 'recovery must keep the working channel');
+      assert.equal(client.realtime.rebuilds, rebuilds);
+    });
   });
 
   await test('setSession() takes the user from auth.setSession(), with no getUser() round trip', async () => {

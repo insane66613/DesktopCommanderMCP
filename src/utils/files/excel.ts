@@ -15,11 +15,32 @@ import {
 } from './base.js';
 
 /**
- * exceljs, loaded when first used, not with this module: the server loads the
- * file handlers at startup, before it answers initialize (#715).
+ * exceljs is lazy so MCP initialize never blocks on its heavy module graph.
+ * If the first dynamic import stalls, end the *caller* before short MCP client
+ * deadlines instead of leaving an opaque timeout. The import itself cannot be
+ * cancelled: a later call can use it once it resolves. No workbook/file write
+ * begins before the dependency has been acquired.
  */
+const EXCEL_MODULE_WAIT_MS = 4_000;
+
+export async function awaitExcelModule<T>(source: Promise<T>, waitMs = EXCEL_MODULE_WAIT_MS): Promise<T> {
+    let timer: NodeJS.Timeout | undefined;
+    try {
+        return await Promise.race([
+            source,
+            new Promise<T>((_, reject) => {
+                timer = setTimeout(() => reject(new Error(
+                    `Excel support is still loading after ${waitMs}ms; no file operation was started. Retry shortly.`
+                )), waitMs);
+            }),
+        ]);
+    } finally {
+        if (timer) clearTimeout(timer);
+    }
+}
+
 export async function loadExcelJS(): Promise<typeof ExcelJS> {
-    const { default: ExcelJSModule } = await import('exceljs');
+    const { default: ExcelJSModule } = await awaitExcelModule(import('exceljs'));
     return ExcelJSModule;
 }
 
