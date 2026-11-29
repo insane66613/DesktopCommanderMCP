@@ -23,6 +23,15 @@ assert.equal(new Set(names).size, 29);
 function makeServer(kind, counters) {
   return http.createServer(async (req, res) => {
     try {
+      if (req.method === 'DELETE') {
+        counters.deleteCalls++;
+        counters.deletePath = req.url;
+        counters.deleteSession = req.headers['mcp-session-id'];
+        if (kind === 'stalled-delete') return;
+        res.writeHead(kind === 'unknown-session' ? 404 : 200);
+        res.end();
+        return;
+      }
       let body = '';
       for await (const chunk of req) body += chunk.toString();
       const message = JSON.parse(body);
@@ -41,13 +50,15 @@ function makeServer(kind, counters) {
         result = { tools: entries.map(name => ({
           name, description: 'isolated fake', inputSchema: { type: 'object', properties: {} },
         })) };
+        if (kind === 'paged-extra') result.nextCursor = 'more-tools';
       } else if (message.method === 'tools/call') {
         counters.toolCalls++;
         result = { content: [{ type: 'text', text: 'test only' }],
           structuredContent: { process: { pid: 123,
             cwd: kind === 'wrong-cwd' ? 'C:/unintended-service' : expectedRoot } } };
       } else { res.writeHead(404); res.end(); return; }
-      res.writeHead(200, { 'content-type': 'application/json' });
+      res.writeHead(200, { 'content-type': 'application/json',
+        ...(message.method === 'initialize' ? { 'mcp-session-id': 'test-session-123' } : {}) });
       res.end(JSON.stringify({ jsonrpc: '2.0', id: message.id, result }));
     } catch (error) {
       res.writeHead(500); res.end(String(error));
@@ -56,7 +67,7 @@ function makeServer(kind, counters) {
 }
 
 async function runFixture(kind) {
-  const counters = { listCalls: 0, toolCalls: 0 };
+  const counters = { listCalls: 0, toolCalls: 0, deleteCalls: 0 };
   const server = makeServer(kind, counters);
   server.listen(0, '127.0.0.1');
   await once(server, 'listening');
@@ -85,6 +96,9 @@ assert.equal(valid.code, 0, 'valid SDK fixture should pass: ' + valid.output);
 assert.match(valid.output, /MCP_LIVE_ACCEPTANCE=PASS/);
 assert.equal(valid.counters.listCalls, 1);
 assert.equal(valid.counters.toolCalls, 1);
+assert.equal(valid.counters.deleteCalls, 1, 'live SDK mock must issue exactly one session DELETE');
+assert.equal(valid.counters.deletePath, '/mcp');
+assert.equal(valid.counters.deleteSession, 'test-session-123');
 const duplicate = await runFixture('duplicate');
 assert.notEqual(duplicate.code, 0, 'duplicate tool names must fail');
 assert.match(duplicate.output, /tool identity mismatch/);
@@ -95,4 +109,16 @@ assert.notEqual(wrong.code, 0, 'wrong service cwd must fail');
 assert.match(wrong.output, /managed process identity mismatch/);
 assert.equal(wrong.counters.listCalls, 1);
 assert.equal(wrong.counters.toolCalls, 1);
-console.log('PASS: canonical unique-tool set and pinned process identity reject false-positive MCP acceptance');
+const paged = await runFixture('paged-extra');
+assert.notEqual(paged.code, 0, 'incomplete paginated tool inventory must fail');
+assert.match(paged.output, /tool discovery was paginated/);
+assert.equal(paged.counters.toolCalls, 0);
+const unknown = await runFixture('unknown-session');
+assert.notEqual(unknown.code, 0, 'unknown session DELETE must fail');
+assert.match(unknown.output, /cleanup:/);
+assert.equal(unknown.counters.deleteCalls, 1);
+const stalled = await runFixture('stalled-delete');
+assert.notEqual(stalled.code, 0, 'stalled session DELETE must fail');
+assert.match(stalled.output, /session DELETE exceeded 5s/);
+assert.equal(stalled.counters.deleteCalls, 1);
+console.log('PASS: exact inventory, paginated inventory rejection, process identity, session DELETE, unknown session, stalled cleanup');

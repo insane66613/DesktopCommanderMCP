@@ -10,9 +10,11 @@ import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/
 const targets = process.argv.length > 2 ? process.argv.slice(2) : [
   'http://127.0.0.1:3020/mcp', 'http://127.0.0.1:3022/mcp',
 ];
-const expectedRoot = process.env.DESKCOMMAND_LIVE_EXPECTED_CWD ||
-  (process.platform === 'win32'
-    ? 'X:/MCP/releases/desktopcommander-wave21-config-ui-b98eb8b6-20261128' : '');
+const override = process.env.DESKCOMMAND_LIVE_EXPECTED_CWD;
+const expectedRoot = override === undefined
+  ? (process.platform === 'win32'
+    ? 'X:/MCP/releases/desktopcommander-wave21-config-ui-b98eb8b6-20261128' : '')
+  : override.trim();
 const expected = new Set([
   'get_environment_info', 'get_config', 'set_config_value',
   'read_file', 'read_multiple_files', 'write_file', 'receive_file',
@@ -27,7 +29,7 @@ const expected = new Set([
 
 function localMcpUrl(raw) {
   const url = new URL(raw);
-  const local = ['127.0.0.1', 'localhost', '[::1]'].includes(url.hostname);
+  const local = ['127.0.0.1', '[::1]'].includes(url.hostname);
   if (!local || url.protocol !== 'http:' || url.pathname !== '/mcp' ||
       url.username || url.password || url.search || url.hash) {
     throw new Error('Only credential-free loopback HTTP /mcp endpoints are supported');
@@ -50,10 +52,13 @@ async function boundedCleanup(name, fn) {
   }
 }
 let failures = 0;
-if (!expectedRoot) {
-  console.error('FAIL: DESKCOMMAND_LIVE_EXPECTED_CWD is required on this system');
+if (!expectedRoot || !path.isAbsolute(expectedRoot)) {
+  console.error('FAIL: expected release root must be an absolute path; source=' +
+    (override === undefined ? 'built-in pin' : 'DESKCOMMAND_LIVE_EXPECTED_CWD override'));
   process.exit(1);
 }
+console.log('EXPECTED_MANAGED_RELEASE=' + normalizeCwd(expectedRoot) +
+  ' source=' + (override === undefined ? 'built-in pin' : 'environment override'));
 for (const rawTarget of targets) {
   let label = '(rejected endpoint)';
   let transport;
@@ -65,6 +70,11 @@ for (const rawTarget of targets) {
     transport = new StreamableHTTPClientTransport(url);
     await client.connect(transport, { timeout: 15000 });
     const listed = await client.listTools(undefined, { timeout: 15000 });
+    // The managed release has a fixed complete tool inventory. Never mistake
+    // a valid first page for an exact complete 29-tool inventory.
+    if (listed.nextCursor) {
+      throw new Error('tool discovery was paginated; refusing incomplete inventory');
+    }
     const names = listed.tools.map(tool => tool.name);
     const unique = new Set(names);
     const missing = [...expected].filter(name => !unique.has(name));
