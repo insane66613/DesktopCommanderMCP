@@ -64,11 +64,20 @@ await build({
   banner: { js: banner },
   external: ['fsevents', 'node-pty', '*.node'],
 });
+const excelWorker = path.join(out, 'excel-worker.cjs');
+await build({
+  entryPoints: [path.join(root, 'src', 'utils', 'files', 'excel-worker.ts')],
+  bundle: true, platform: 'node', format: 'cjs', target: 'node22',
+  packages: 'bundle', outfile: excelWorker, logLevel: 'warning',
+  define: { 'import.meta.url': '__excelWorkerUrl' },
+  banner: { js: "const __excelWorkerUrl = require('node:url').pathToFileURL(__filename).href;" },
+});
 fs.writeFileSync(cfg, JSON.stringify({
   main: bundle, output: blob, disableExperimentalSEAWarning: true,
   useSnapshot: false, useCodeCache: false,
   assets: {
     'ripgrep.exe': ripgrep,
+    'excel-worker.cjs': excelWorker,
     'onboarding-prompts.json': path.join(root, 'src', 'data', 'onboarding-prompts.json'),
   },
 }, null, 2) + '\n');
@@ -92,6 +101,7 @@ const receipt = {
   schema: 1, source, sourceTree, sourceDirty: sourceDirty || finalDirty,
   nodeVersion: process.version, nodeExecutableSHA256: hash(process.execPath),
   bundleSHA256: hash(bundle), blobSHA256: hash(blob),
+  excelWorkerSHA256: hash(excelWorker),
   ripgrepSHA256: hash(ripgrep), executableSHA256: hash(executable),
   executable, binaryBytes: fs.statSync(executable).size,
   sourceIncludesPackages: true,
