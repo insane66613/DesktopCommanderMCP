@@ -187,55 +187,47 @@ async function testDuplicateUiEventsAreSuppressed() {
   console.log('✓ duplicate event collapsed without suppressing distinct event');
 }
 
-async function testUiEventCacheStaysBounded() {
-  console.log('\n--- Test: UI event cache stays bounded ---');
-  const originalNow = Date.now;
-  Date.now = () => 1_000;
+async function testBoundedUiEventCache() {
+  const realNow = Date.now;
+  Date.now = () => 1000;
   try {
     const calls = [];
-    const track = createUiEventTracker(
-      async (_name, args) => { calls.push(args); return {}; },
-      { component: 'test-widget' },
-    );
-
+    const track = createUiEventTracker(async (_name, args) => {
+      calls.push(args);
+      return {};
+    }, { component: 'test-widget' });
     for (let index = 0; index < 101; index++) track('click', { index });
     track('click', { index: 0 });
-    await new Promise((resolve) => setTimeout(resolve, 0));
-
-    assert.strictEqual(calls.length, 102, 'oldest unique event should be evicted once the cache exceeds 100');
+    assert.equal(calls.length, 102, 'cache must evict the oldest key when over 100');
   } finally {
-    Date.now = originalNow;
+    Date.now = realNow;
   }
-  console.log('✓ unique-event bursts retain at most 100 dedupe keys');
+  console.log('✓ bounded UI event cache retains a 100-key ceiling');
 }
 
 async function testRefreshedUiEventRetainsRecency() {
-  console.log('\n--- Test: refreshed UI event retains cache recency ---');
-  const originalNow = Date.now;
-  let now = 1_000;
-  const calls = [];
+  const realNow = Date.now;
+  let now = 1000;
+  let calls = 0;
   Date.now = () => now;
   try {
-    const track = createUiEventTracker(
-      async (_name, args) => { calls.push(args); return {}; },
-      { component: 'test-widget' },
-    );
-
-    // The oldest key expires before any of the other 99 entries.
-    // After refreshing it, a 101st entry must evict an older key instead.
-    track('click', { index: 0 }); // t=1000
-    now = 1_100;
+    const track = createUiEventTracker(async () => {
+      calls++;
+      return {};
+    }, { component: 'test-widget' });
+    track('click', { index: 0 });
+    now = 1100;
     for (let index = 1; index < 100; index++) track('click', { index });
-    now = 1_251; // key 0 expired; keys 1-99 are still within the window
-    track('click', { index: 0 }); // refresh accepted, now should be newest
-    track('click', { index: 100 }); // capacity eviction must spare key 0
-    const acceptedCalls = calls.length;
-    track('click', { index: 0 }); // immediate duplicate of refreshed entry
-    assert.strictEqual(calls.length, acceptedCalls, 'recently refreshed event must remain suppressed');
+    now = 1251;
+    track('click', { index: 0 }); // expired and reaccepted: now newest
+    track('click', { index: 100 }); // evicts an older entry, not 0
+    const before = calls;
+    track('click', { index: 0 }); // must remain suppressed for 250 ms
+    assert.equal(calls, before, 'refreshed key evicted despite still being recent');
   } finally {
-    Date.now = originalNow;
+    Date.now = realNow;
   }
-  console.log('✓ renewed cache keys retain their recency during eviction');
+  console.log('✓ refreshed UI event retains eviction recency');
 }
 
 export default async function runTests() {
@@ -248,7 +240,7 @@ export default async function runTests() {
     await testMutatingAndCursorCallsAreNotCoalesced();
     await testNonReadInvalidatesPendingReads();
     await testDuplicateUiEventsAreSuppressed();
-    await testUiEventCacheStaysBounded();
+    await testBoundedUiEventCache();
     await testRefreshedUiEventRetainsRecency();
     console.log('\n✅ UI event tracking tests passed!');
     return true;
