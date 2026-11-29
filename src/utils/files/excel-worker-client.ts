@@ -1,13 +1,17 @@
 import { Worker } from 'node:worker_threads';
 import { getAsset, isSea } from 'node:sea';
 type ExcelOperation = 'read' | 'write' | 'editRange' | 'getInfo' | 'search';
-type Pending = { resolve: (value: any) => void; reject: (error: Error) => void };
-type State = { worker: Worker; ready: Promise<void>; pending: Map<number, Pending>; next: number; failed: boolean };
+type Pending = { resolve: (value: any) => void; reject: (error: Error) => void; timer: NodeJS.Timeout };
+type State = { worker: Worker; ready: Promise<void>; pending: Map<number, Pending>; next: number; failed: boolean; stop: (error: Error) => void };
 let active: State | undefined;
 let retiring: Promise<number> | undefined;
 let reserved = 0;
 const STARTUP_MS = 4000;
 const MAX_REQUESTS = 16;
+// A bounded, configurable admission deadline also covers stalls after worker readiness.
+const configuredOperationMs = Number(process.env.DESKTOP_COMMANDER_EXCEL_OPERATION_TIMEOUT_MS);
+const OPERATION_MS = Number.isInteger(configuredOperationMs) && configuredOperationMs >= 250 && configuredOperationMs <= 600000
+    ? configuredOperationMs : 120000;
 
 function retire(worker: Worker): void {
     const termination = worker.terminate();
@@ -25,7 +29,8 @@ function createWorker(): State {
     let rejectReady!: (error: Error) => void;
     const state: State = { worker, ready: new Promise<void>((resolve, reject) => {
         resolveReady = resolve; rejectReady = reject;
-    }), pending: new Map(), next: 0, failed: false };
+    }), pending: new Map(), next: 0, failed: false,
+        stop: error => { fail(error); retire(worker); } };
     let ready = false;
     const timer = setTimeout(() => {
         fail(new Error('Excel worker did not initialize within 4000ms; no file operation was started. Retry shortly.'));
@@ -37,7 +42,10 @@ function createWorker(): State {
         clearTimeout(timer);
         if (active === state) active = undefined;
         rejectReady(error);
-        for (const request of state.pending.values()) request.reject(error);
+        for (const request of state.pending.values()) {
+            clearTimeout(request.timer);
+            request.reject(error);
+        }
         state.pending.clear();
     }
     const onFailure = (error: Error) => { if (!state.failed) { fail(error); retire(worker); } };
@@ -57,6 +65,7 @@ function createWorker(): State {
         }
         const pending = state.pending.get(message.id);
         if (!pending) return;
+        clearTimeout(pending.timer);
         state.pending.delete(message.id);
         if (message.type === 'result') pending.resolve(message.value);
         else {
@@ -86,9 +95,13 @@ export async function runExcelOperation<T>(operation: ExcelOperation, args: unkn
         return await new Promise<T>((resolve, reject) => {
         const id = ++state.next;
         state.worker.ref();
-        state.pending.set(id, { resolve, reject });
+        const timer = setTimeout(() => {
+            state.stop(new Error(`Excel worker operation exceeded ${OPERATION_MS}ms after dispatch; any admitted write has an uncertain outcome. No automatic retry.`));
+        }, OPERATION_MS);
+        state.pending.set(id, { resolve, reject, timer });
         try { state.worker.postMessage({ id, operation, args }); }
         catch (error) {
+            clearTimeout(timer);
             state.pending.delete(id);
             if (!state.pending.size) state.worker.unref();
             reject(error);
