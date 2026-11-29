@@ -8,6 +8,8 @@ import { performance } from 'node:perf_hooks';
 const home = await mkdtemp(join(tmpdir(), 'dc-excel-operation-watchdog-'));
 const marker = join(home, 'first-admission');
 process.env.DESKTOP_COMMANDER_EXCEL_OPERATION_TIMEOUT_MS = '450';
+// The watchdog test exercises an already-dispatched stall, not queue wait expiry.
+process.env.DESKTOP_COMMANDER_EXCEL_QUEUE_WAIT_TIMEOUT_MS = '2000';
 process.env.DC_EXCEL_WATCHDOG_MARKER = marker;
 let beats = 0;
 const heartbeat = setInterval(() => beats++, 50);
@@ -56,6 +58,7 @@ try {
 } finally {
     clearInterval(heartbeat);
     delete process.env.DESKTOP_COMMANDER_EXCEL_OPERATION_TIMEOUT_MS;
+    delete process.env.DESKTOP_COMMANDER_EXCEL_QUEUE_WAIT_TIMEOUT_MS;
     delete process.env.DC_EXCEL_WATCHDOG_MARKER;
     await rm(home, { recursive: true, force: true });
 }

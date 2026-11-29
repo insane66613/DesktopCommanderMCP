@@ -80,8 +80,8 @@ export class ExcelFileHandler implements FileHandler {
 
     async read(path: string, options?: ReadOptions): Promise<FileResult> {
         if (!this.local) {
-            const { signal: _signal, ...serializable } = options ?? {};
-            return runExcelOperation<FileResult>('read', [path, serializable]);
+            const { signal, ...serializable } = options ?? {};
+            return runExcelOperation<FileResult>('read', [path, serializable], { signal });
         }
         await this.checkFileSize(path);
 
