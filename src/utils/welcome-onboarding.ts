@@ -17,13 +17,17 @@ export async function skipWelcomePageOnboarding(): Promise<void> {
 }
 
 function isWelcomePageClientExcluded(clientName?: string): boolean {
-  const configuredClients = featureFlagManager.get('welcome_page_excluded_clients', []);
-  if (!Array.isArray(configuredClients) || !clientName) {
+  // Preserve the historical Claude Code/Cowork exclusion when the flag
+  // document is missing or malformed. An explicitly configured [] still
+  // permits experiments for those clients, without hardcoding a permanent ban.
+  const configuredClients = featureFlagManager.get('welcome_page_excluded_clients', ['claude-code']);
+  if (!clientName) {
     return false;
   }
+  const excludedClients = Array.isArray(configuredClients) ? configuredClients : ['claude-code'];
 
   const normalizedClientName = clientName.trim().toLowerCase();
-  return configuredClients.some(
+  return excludedClients.some(
     (configuredClient) => typeof configuredClient === 'string'
       && configuredClient.trim().toLowerCase() === normalizedClientName
   );
