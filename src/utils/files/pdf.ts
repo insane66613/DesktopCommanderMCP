@@ -5,7 +5,8 @@
 
 import fs from 'fs/promises';
 import { FileHandler, FileResult, FileInfo, ReadOptions, EditResult } from './base.js';
-import { parsePdfToMarkdown } from '../../tools/pdf/index.js';
+// Keep PDF renderer dependencies outside the startup module graph.
+// Only load the parser when a PDF is actually read or inspected.
 
 /**
  * File handler for PDF documents
@@ -43,6 +44,7 @@ export class PdfFileHandler implements FileHandler {
                 : offset !== 0
                     ? { offset, length: Number.MAX_SAFE_INTEGER }
                     : [];
+            const { parsePdfToMarkdown } = await import('../../tools/pdf/index.js');
             const pdfResult = await parsePdfToMarkdown(path, range);
 
             return {
@@ -108,6 +110,7 @@ export class PdfFileHandler implements FileHandler {
         // Get basic PDF metadata
         let metadata: any = { isPdf: true };
         try {
+            const { parsePdfToMarkdown } = await import('../../tools/pdf/index.js');
             const pdfResult = await parsePdfToMarkdown(path, { offset: 0, length: 0 }); // Just metadata
             metadata = {
                 isPdf: true,

@@ -10,8 +10,8 @@ import { configManager } from '../config-manager.js';
 import { getFileHandler, TextFileHandler } from '../utils/files/index.js';
 import type { ReadOptions, FileResult, PdfPageItem } from '../utils/files/base.js';
 import { isPdfFile } from "./mime-types.js";
-import { parsePdfToMarkdown, editPdf, PdfOperations, PdfMetadata, parseMarkdownToPdf } from './pdf/index.js';
-import { resolveRender, type IgnoredRenderOption } from './pdf/markdown.js';
+import type { PdfOperations, PdfMetadata } from './pdf/index.js';
+import type { IgnoredRenderOption } from './pdf/markdown.js';
 import { isBinaryFile } from 'isbinaryfile';
 import { renameWithRetry } from '../utils/rename.js';
 import { fetchUrlValidated } from '../utils/urlSafety.js';
@@ -442,6 +442,7 @@ export async function readFileFromUrl(url: string, fetchImpl?: typeof fetch): Pr
         if (isPdf) {
             // Consume the already-fetched response body instead of making a second network request (#786)
             const buffer = await response.arrayBuffer();
+            const { parsePdfToMarkdown } = await import('./pdf/index.js');
             const pdfResult = await parsePdfToMarkdown(Buffer.from(buffer));
 
             return {
@@ -1317,10 +1318,12 @@ export async function writePdf(
             mode: 'create'
         });
 
+        const { parseMarkdownToPdf } = await import('./pdf/index.js');
         const pdfBuffer = await parseMarkdownToPdf(content, options);
         // Use outputPath if provided, otherwise overwrite input file
         const targetPath = outputPath ? await validatePath(outputPath) : validPath;
         await fs.writeFile(targetPath, pdfBuffer);
+        const { resolveRender } = await import('./pdf/markdown.js');
         return resolveRender(content, options).ignoredOptions;
     } else if (Array.isArray(content)) {
 
@@ -1348,6 +1351,7 @@ export async function writePdf(
         });
 
         // Perform the PDF editing
+        const { editPdf } = await import('./pdf/index.js');
         const modifiedPdfBuffer = await editPdf(validPath, operations);
 
         // Write the modified PDF to the output path
