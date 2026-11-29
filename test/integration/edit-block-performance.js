@@ -9,6 +9,7 @@
 
 import assert from 'assert';
 import fs from 'fs/promises';
+import { readFileSync, realpathSync } from 'node:fs';
 import os from 'os';
 import path from 'path';
 import { fileURLToPath } from 'url';
@@ -835,9 +836,30 @@ async function teardown(client, originalConfig) {
   await fs.rm(TEST_DIR, { recursive: true, force: true });
 }
 
+function isVerifiedIntegrationHome() {
+  const aliasHome = os.homedir();
+  const issuedHome = process.env.DC_INTEGRATION_RUNNER_HOME;
+  const token = process.env.DC_INTEGRATION_RUNNER_TOKEN;
+  if (!isTestHome() || !issuedHome || !/^[0-9a-f]{64}$/.test(token || '')) return false;
+  const same = (a, b) => {
+    const normalized = value => process.platform === 'win32'
+      ? path.resolve(value).toLowerCase() : path.resolve(value);
+    return normalized(a) === normalized(b);
+  };
+  try {
+    const realHome = realpathSync.native(aliasHome);
+    if (!same(aliasHome, realHome) || !same(realHome, realpathSync.native(issuedHome))) return false;
+    if (!same(path.dirname(realHome), realpathSync.native(os.tmpdir()))) return false;
+    if (!path.basename(realHome).startsWith('dc-test-home-')) return false;
+    return readFileSync(path.join(realHome, '.dc-integration-runner-marker'), 'utf8') === token;
+  } catch {
+    return false;
+  }
+}
+
 async function main() {
   assert.ok(
-    isTestHome(),
+    isVerifiedIntegrationHome(),
     'Run this integration test through test/integration/run-all-integration-tests.js (npm run test:integration) so it cannot modify the real user config.'
   );
 
