@@ -1,0 +1,174 @@
+import path from 'node:path';
+
+/**
+ * Prevent one stalled folder from exhausting all lookup slots. Native fs
+ * operations cannot be cancelled by a Promise timeout, so slots remain held
+ * until the actual operation settles, even after its caller has timed out.
+ */
+export interface LookupCoordinatorOptions {
+    timeoutMs: number;
+    queueTimeoutMs?: number;
+    poolSize?: number;
+    maxQueued?: number;
+    onTimeout?: (requestedPath: string) => void;
+}
+
+type LookupTask = {
+    key: string;
+    folder: string;
+    work: () => Promise<unknown>;
+    resolve: (value: unknown) => void;
+    reject: (error: Error) => void;
+    queueTimer?: ReturnType<typeof setTimeout>;
+};
+
+function lookupKey(value: string): string {
+    const normalized = path.normalize(path.resolve(value));
+    return normalized === path.parse(normalized).root
+        ? normalized
+        : normalized.replace(/[\\/]$/, '');
+}
+
+function timeoutError(p: string, waiting: boolean): Error {
+    const error = new Error(`Path validation failed for path: ${p} (${waiting ? 'queue wait' : 'filesystem lookup'} timed out)`);
+    return Object.assign(error, { code: 'ETIMEDOUT' });
+}
+export class FolderLookupCoordinator {
+    readonly globalLimit: number;
+    readonly perFolderLimit: number;
+    readonly maxQueued: number;
+    private readonly timeoutMs: number;
+    private readonly queueTimeoutMs: number;
+    private readonly onTimeout?: (requestedPath: string) => void;
+    private readonly queued: LookupTask[] = [];
+    private readonly activeByFolder = new Map<string, number>();
+    private readonly stalled = new Map<string, number>();
+    private active = 0;
+
+    constructor(options: LookupCoordinatorOptions) {
+        const raw = options.poolSize ?? Number(process.env.UV_THREADPOOL_SIZE ?? 4);
+        const poolSize = Number.isSafeInteger(raw) && raw > 0 ? raw : 4;
+        this.globalLimit = Math.max(1, poolSize - 1);
+        this.perFolderLimit = Math.min(4, this.globalLimit);
+        this.maxQueued = options.maxQueued ?? 128;
+        if (!Number.isInteger(this.maxQueued) || this.maxQueued < 1 ||
+            !Number.isFinite(options.timeoutMs) || options.timeoutMs <= 0 ||
+            !Number.isFinite(options.queueTimeoutMs ?? options.timeoutMs) ||
+            (options.queueTimeoutMs ?? options.timeoutMs) <= 0) {
+            throw new Error('Invalid lookup scheduling limits');
+        }
+        this.timeoutMs = options.timeoutMs;
+        this.queueTimeoutMs = options.queueTimeoutMs ?? options.timeoutMs;
+        this.onTimeout = options.onTimeout;
+    }
+
+    private isStalled(key: string): boolean {
+        for (const stopped of this.stalled.keys()) {
+            if (key === stopped || key.startsWith(stopped.endsWith(path.sep) ? stopped : stopped + path.sep)) {
+                return true;
+            }
+        }
+        return false;
+    }
+    run<T>(requestedPath: string, work: () => Promise<T>): Promise<T> {
+        const key = lookupKey(requestedPath);
+        if (this.isStalled(key)) {
+            return Promise.reject(timeoutError(requestedPath, false));
+        }
+        if (this.queued.length >= this.maxQueued) {
+            return Promise.reject(Object.assign(
+                new Error('Path validation queue full; retry after pending lookups complete'),
+                { code: 'EBUSY' }
+            ));
+        }
+        return new Promise<T>((resolve, reject) => {
+            const task: LookupTask = {
+                key, folder: lookupKey(path.dirname(key)), work,
+                resolve: value => resolve(value as T), reject
+            };
+            task.queueTimer = setTimeout(() => {
+                const index = this.queued.indexOf(task);
+                if (index < 0) return;
+                this.queued.splice(index, 1);
+                this.notifyTimeout(requestedPath);
+                reject(timeoutError(requestedPath, true));
+                this.drain();
+            }, this.queueTimeoutMs);
+            this.queued.push(task);
+            this.drain();
+        });
+    }
+
+    private drain(): void {
+        for (let index = 0; index < this.queued.length;) {
+            const task = this.queued[index];
+            if (this.isStalled(task.key)) {
+                this.queued.splice(index, 1);
+                clearTimeout(task.queueTimer);
+                task.reject(timeoutError(task.key, false));
+                continue;
+            }
+            if (this.active >= this.globalLimit) return;
+            const folderActive = this.activeByFolder.get(task.folder) ?? 0;
+            if (folderActive >= this.perFolderLimit) {
+                index++;
+                continue;
+            }
+            this.queued.splice(index, 1);
+            clearTimeout(task.queueTimer);
+            this.start(task, folderActive);
+        }
+    }
+    private notifyTimeout(requestedPath: string): void {
+        // Observability must never break the scheduler's timeout bookkeeping.
+        try { this.onTimeout?.(requestedPath); }
+        catch { /* Best-effort telemetry only. */ }
+    }
+
+    private start(task: LookupTask, folderActive: number): void {
+        this.active++;
+        this.activeByFolder.set(task.folder, folderActive + 1);
+        let callerSettled = false;
+        let timedOut = false;
+        const timer = setTimeout(() => {
+            if (callerSettled) return;
+            callerSettled = true;
+            timedOut = true;
+            // A drive/share root cannot poison every other path on that volume.
+            if (task.key !== path.parse(task.key).root) {
+                this.stalled.set(task.key, (this.stalled.get(task.key) ?? 0) + 1);
+            }
+            this.notifyTimeout(task.key);
+            task.reject(timeoutError(task.key, false));
+            this.drain(); // Reject queued descendants without waiting for the OS.
+        }, this.timeoutMs);
+        // Attach handlers to the *real* operation. Do not release a lookup
+        // slot when only the caller's timeout has fired.
+        void Promise.resolve().then(task.work).then(
+            value => {
+                if (!callerSettled) {
+                    callerSettled = true;
+                    task.resolve(value);
+                }
+            },
+            error => {
+                if (!callerSettled) {
+                    callerSettled = true;
+                    task.reject(error instanceof Error ? error : new Error(String(error)));
+                }
+            }
+        ).finally(() => {
+            clearTimeout(timer);
+            this.active--;
+            const left = (this.activeByFolder.get(task.folder) ?? 1) - 1;
+            if (left > 0) this.activeByFolder.set(task.folder, left);
+            else this.activeByFolder.delete(task.folder);
+            if (timedOut && task.key !== path.parse(task.key).root) {
+                const outstanding = (this.stalled.get(task.key) ?? 1) - 1;
+                if (outstanding > 0) this.stalled.set(task.key, outstanding);
+                else this.stalled.delete(task.key);
+            }
+            this.drain();
+        });
+    }
+}

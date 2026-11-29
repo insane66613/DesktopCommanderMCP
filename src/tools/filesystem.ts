@@ -6,6 +6,7 @@ import { execFile, spawn } from 'child_process';
 import { promisify } from 'util';
 import { capture } from '../utils/capture.js';
 import { withTimeout, runWithAbortableTimeout } from '../utils/withTimeout.js';
+import { FolderLookupCoordinator } from '../utils/files/path-lookup-coordinator.js';
 import { configManager } from '../config-manager.js';
 import { getFileHandler, TextFileHandler } from '../utils/files/index.js';
 import type { ReadOptions, FileResult, PdfPageItem } from '../utils/files/base.js';
@@ -323,6 +324,15 @@ async function isPathAllowed(pathToCheck: string): Promise<boolean> {
  * @returns Promise<string> The validated path
  * @throws Error if the path or its parent directories don't exist or if the path is not allowed
  */
+const pathLookupCoordinator = new FolderLookupCoordinator({
+    timeoutMs: FILE_OPERATION_TIMEOUTS.PATH_VALIDATION,
+    queueTimeoutMs: FILE_OPERATION_TIMEOUTS.PATH_VALIDATION,
+    maxQueued: 128,
+    onTimeout: () => capture('server_path_validation_timeout', {
+        timeoutMs: FILE_OPERATION_TIMEOUTS.PATH_VALIDATION
+    })
+});
+
 export async function validatePath(requestedPath: string): Promise<string> {
     const validationOperation = async (): Promise<string> => {
         // Expand home directory if present
@@ -383,24 +393,12 @@ export async function validatePath(requestedPath: string): Promise<string> {
         }
     };
 
-    // Execute with timeout
-    const result = await withTimeout(
-        validationOperation(),
-        FILE_OPERATION_TIMEOUTS.PATH_VALIDATION,
-        `Path validation operation`, // Generic name for telemetry
-        null
-    );
-
-    if (result === null) {
-        // Keep original path in error for AI but a generic message for telemetry
-        capture('server_path_validation_timeout', {
-            timeoutMs: FILE_OPERATION_TIMEOUTS.PATH_VALIDATION
-        });
-
-        throw new Error(`Path validation failed for path: ${requestedPath}`);
-    }
-
-    return result;
+    // Queue before starting any native filesystem operations. A timed-out
+    // lookup retains its pool budget until the underlying operation settles.
+    // Waiting work has its own deadline and bounded queue.
+    const expandedPath = expandHome(requestedPath);
+    const absolutePath = path.resolve(expandedPath);
+    return pathLookupCoordinator.run(absolutePath, validationOperation);
 }
 
 // Re-export FileResult from base for consumers
