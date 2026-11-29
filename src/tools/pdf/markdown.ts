@@ -905,6 +905,42 @@ export function explainChromeLaunchFailure(error: unknown, autoDownloadFailed: b
     return undefined;
 }
 
+/**
+ * md-to-pdf creates a Page before its first loopback navigation. If Chromium
+ * receives an empty response there, the library throws without closing Page.
+ * Retry only that exact first-navigation error once, after closing the orphan.
+ * Other failures (including HTTP status errors, PDF/script errors and timeout)
+ * are never retried, to avoid duplicating content-side effects.
+ */
+export async function renderWithTransientLoopbackRetry<T>(
+    browser: Pick<Browser, 'pages'>,
+    port: number,
+    render: () => Promise<T>
+): Promise<T> {
+    const originalPages = new Set(await browser.pages());
+    try {
+        return await render();
+    } catch (error) {
+        if (!(error instanceof Error) ||
+            error.message !== `net::ERR_EMPTY_RESPONSE at http://localhost:${port}/index.html`) {
+            throw error;
+        }
+        try {
+            const pages = (await browser.pages()).filter(page => !originalPages.has(page));
+            if (pages.length !== 1) {
+                throw new Error(`Expected one failed navigation page, found ${pages.length}`);
+            }
+            await pages[0].close();
+        } catch (cleanupError) {
+            console.error('PDF transient-navigation recovery declined after cleanup failure:', cleanupError);
+            throw error;
+        }
+        console.error('PDF loopback first navigation returned an empty response; retrying once');
+        await new Promise(resolve => setTimeout(resolve, 100));
+        return render();
+    }
+}
+
 export async function parseMarkdownToPdf(markdown: string, options: any = {}): Promise<Buffer> {
     let profile: ChromeProfile | undefined;
     let server: RenderServer | undefined;
@@ -955,7 +991,8 @@ export async function parseMarkdownToPdf(markdown: string, options: any = {}): P
             port: server.port,
         } as MdToPdfConfig;
         // After a blank line, so the converter finds no front matter of its own to merge
-        const pdf = await convertMdToPdf({ content: `\n${body}` }, config, { browser });
+        const pdf = await renderWithTransientLoopbackRetry(browser, server.port,
+            () => convertMdToPdf({ content: `\n${body}` }, config, { browser }));
 
         return pdf.content as Buffer;
     } catch (error) {
