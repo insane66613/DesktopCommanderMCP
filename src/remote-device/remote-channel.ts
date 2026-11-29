@@ -670,6 +670,10 @@ export class RemoteChannel {
                 // health check retries presence while this stays false, which is
                 // the way back.
                 const capabilityWritten = await this.setTransportCapable(true);
+                // A channel may rejoin while the capability write is in flight.
+                // Do not publish an old generation's online status afterward.
+                if (this.channel !== joinedChannel || this.joinEpoch !== epoch ||
+                    joinedChannel.state !== 'joined' || this.shuttingDown) return;
                 // Strictly after, never alongside: `online` may be claimed only
                 // where the capability is already advertised, or the row lands
                 // back in the state this whole change is about.

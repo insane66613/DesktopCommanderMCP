@@ -802,6 +802,24 @@ await test('late DB readiness after rejoin cannot certify old channel', async ()
   assert(!rc.presenceTracked, 'old DB write must not grant new-channel readiness');
 });
 
+await test('superseded channel never receives a late online status write', async () => {
+  const { rc } = makeRemoteChannel();
+  let unblockCapability;
+  let statusCalls = 0;
+  rc.channel = { state: 'joined', track: async () => 'ok' };
+  rc.setTransportCapable = () => new Promise(resolve => { unblockCapability = resolve; });
+  rc.queueStatusWrite = async () => { statusCalls++; return true; };
+  const pending = rc.trackPresenceInner(0, 1);
+  for (let i = 0; i < 5 && !unblockCapability; i++) await Promise.resolve();
+  assert(typeof unblockCapability === 'function', 'capability write must be pending');
+  rc.channel = { state: 'joined', track: async () => 'ok' };
+  rc.joinEpoch++;
+  unblockCapability(true);
+  await pending;
+  assert(statusCalls === 0, 'an old join must not publish online after capability completes');
+  assert(!rc.presenceTracked, 'old join cannot certify new readiness');
+});
+
 // --- 7. Shutdown ------------------------------------------------------------
 // setOffline()'s durable write is the final word on status, so nothing may race
 // or outlast it — device.ts force-exits 5s after the signal.
