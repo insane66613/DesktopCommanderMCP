@@ -96,6 +96,21 @@ try {
         assert.equal(next.name, 'write-after-startup-abort');
         assert.deepEqual(await names(log), ['write-after-startup-abort']);
     }
+    // A request timing out during startup may retire that worker without losing
+    // a later undispatched write, which must use the replacement worker.
+    {
+        process.env.DC_EXCEL_CANCEL_READY_DELAY_MS = '2000';
+        process.env.DESKTOP_COMMANDER_EXCEL_QUEUE_WAIT_TIMEOUT_MS = '1000';
+        const { client, log } = await fixture('startup-queue-expiry');
+        const expired = client('read', ['expired-before-ready']);
+        await new Promise(resolve => setTimeout(resolve, 750));
+        delete process.env.DC_EXCEL_CANCEL_READY_DELAY_MS;
+        const survivingWrite = client('write', ['survives-worker-replacement']);
+        await assert.rejects(expired, /queue wait exceeded.*no file operation was started/);
+        assert.equal((await survivingWrite).name, 'survives-worker-replacement');
+        assert.deepEqual(await names(log), ['survives-worker-replacement']);
+        delete process.env.DESKTOP_COMMANDER_EXCEL_QUEUE_WAIT_TIMEOUT_MS;
+    }
     // A queued read can be canceled without interrupting writes ahead of/behind it.
     {
         const { client, log, marker } = await fixture('queued');
