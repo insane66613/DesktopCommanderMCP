@@ -37,6 +37,7 @@ const READ_PERFORMANCE_THRESHOLDS = {
     CHUNK_SIZE: 8192,             // 8KB chunks for reverse reading
     DEEP_OFFSET_THRESHOLD: 1000, // Switch to bounded native byte scanning
     SCAN_CHUNK_SIZE: 64 * 1024,  // 64KB scan blocks; no retained content
+    ONE_PASS_READ_MAX_BYTES: 512 * 1024, // bound full-stream scan for small UTF-8 pages
 } as const;
 
 /**
@@ -245,6 +246,25 @@ export class TextFileHandler implements FileHandler {
         const stats = await fs.stat(filePath);
         const fileSize = stats.size;
         const encoding = await this.detectTextEncoding(filePath);
+        // Count and page bounded UTF-8 files in ONE stream. Do not replace
+        // readline with fs.readFile here: streaming I/O errors, aborts, and
+        // descriptor closure are public read_file behavior.
+        if (encoding === 'utf8' && offset >= 0 &&
+            fileSize <= READ_PERFORMANCE_THRESHOLDS.ONE_PASS_READ_MAX_BYTES) {
+            const page: string[] = [];
+            let lineNumber = 0;
+            await this.withLineReader(filePath, { signal }, async (rl) => {
+                for await (const line of rl) {
+                    if (lineNumber >= offset && page.length < length) page.push(line);
+                    lineNumber++;
+                }
+            });
+            const body = page.join('\n');
+            const content = includeStatusMessage
+                ? `${this.generateEnhancedStatusMessage(page.length, offset, lineNumber, false)}\n\n${body}`
+                : body;
+            return { content, mimeType, metadata: {} };
+        }
         const totalLines = await this.getFileLineCount(filePath, signal, encoding);
 
         // UTF-16LE needs character-aware streaming. Skip the two-byte BOM and keep
