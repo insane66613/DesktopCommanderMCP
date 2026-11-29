@@ -99,6 +99,39 @@ assert.ok(adversarialResult.metrics.refinement?.budget_exhausted);
 assert.ok(adversarialResult.metrics.refinement?.compared_lines <= 4);
 console.log('PASS: true target survives anchor-poisoned top-K ranking');
 
+// A one-character insertion or deletion changes the phase of the entire
+// line despite tiny Levenshtein distance. Ranking must tolerate that shift.
+const sparseOffsets = Array.from({ length: 64 }, (_, i) =>
+  Math.round(i * (adversarialQuery.length - 1) / 63));
+const sparseImpostors = Array.from({ length: 4 }, (_, i) => {
+  const chars = Array(2048).fill(String.fromCharCode(48 + i));
+  for (const offset of sparseOffsets) chars[offset] = adversarialQuery[offset];
+  return chars.join('');
+});
+const shiftedTarget = '_' + adversarialQuery.slice(0, -1);
+const shiftedText = [sparseImpostors[0], shiftedTarget, ...sparseImpostors.slice(1)].join('\n');
+assert.notEqual(recursiveFuzzyIndexOf(shiftedText, adversarialQuery).value, shiftedTarget,
+  'shifted fixture must bypass the coarse matcher');
+const shifted = runFuzzySearch(shiftedText, adversarialQuery);
+assert.equal(shifted.result.value, shiftedTarget,
+  'cheap ranking must not discard a near-match shifted by insertion/deletion');
+assert.equal(shifted.result.distance, 2);
+assert.ok(shifted.metrics.refinement?.budget_exhausted);
+assert.ok(shifted.metrics.refinement?.compared_lines <= 4);
+console.log('PASS: front insertion/deletion near-match beats sparse-coordinate impostors');
+for (const [label, target] of [
+  ['front deletion and trailing insertion', adversarialQuery.slice(1) + '_'],
+  ['middle insertion/deletion phase shift',
+    adversarialQuery.slice(0, 1024) + '_' + adversarialQuery.slice(1024, -1)],
+]) {
+  const text = [sparseImpostors[0], target, ...sparseImpostors.slice(1)].join('\n');
+  const result = runFuzzySearch(text, adversarialQuery);
+  assert.equal(result.result.value, target, label + ': keep true near-match candidate');
+  assert.equal(result.result.distance, 2);
+  assert.ok(result.metrics.refinement?.compared_lines <= 4);
+}
+console.log('PASS: leading deletion and midpoint shift preserve fuzzy admission');
+
 const unicodeTarget = 'note_' + 'a'.repeat(60) + '🙂 Commander and buffers';
 const unicodeQuery = unicodeTarget.replace('Commander', 'Comander');
 const windowsLines = 'header\r\n' + unicodeTarget + '\r\nfooter\r\n';

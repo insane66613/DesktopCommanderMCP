@@ -69,10 +69,11 @@ function refineSingleLineMatch(text: string, query: string, coarse: FuzzyMatch):
         const offset = Math.round(i * (query.length - anchorLength) / 7);
         return query.substring(offset, offset + anchorLength);
     }))];
-    // A sparse whole-line comparison handles a small edit inside EVERY exact
-    // anchor: those edits should not demote a near match below unrelated lines.
+    // Bounded sparse whole-line alignment handles mutated exact anchors and
+    // insertion/deletion shifts. Each consecutive group of 16 sample positions
+    // selects ONE coherent offset, never an arbitrary per-character nearby hit.
     // This is a cheap rank, not a substitute for actual edit distance.
-    const sampleCount = Math.min(64, query.length);
+    const sampleCount = Math.min(96, query.length);
     const sampleOffsets = Array.from({ length: sampleCount }, (_, i) =>
         Math.round(i * (query.length - 1) / (sampleCount - 1)));
     type Line = { start: number; end: number; score: number };
@@ -116,12 +117,22 @@ function refineSingleLineMatch(text: string, query: string, coarse: FuzzyMatch):
             const value = text.substring(cursor, end);
             const anchorHits = anchors.reduce((n, anchor) => n + Number(value.includes(anchor)), 0);
             let matchingSamples = 0;
-            for (const offset of sampleOffsets) {
-                const candidateOffset = Math.round(offset * (value.length - 1) / (query.length - 1));
-                if (query.charCodeAt(offset) === value.charCodeAt(candidateOffset)) matchingSamples++;
+            for (let start = 0; start < sampleOffsets.length; start += 16) {
+                let bestGroup = 0;
+                for (let shift = -3; shift <= 3; shift++) {
+                    let hits = 0;
+                    for (let index = start; index < Math.min(start + 16, sampleOffsets.length); index++) {
+                        const offset = sampleOffsets[index];
+                        const aligned = Math.round(offset * (value.length - 1) / (query.length - 1)) + shift;
+                        if (aligned >= 0 && aligned < value.length &&
+                            query.charCodeAt(offset) === value.charCodeAt(aligned)) hits++;
+                    }
+                    if (hits > bestGroup) bestGroup = hits;
+                }
+                matchingSamples += bestGroup;
             }
-            // Sparse whole-line similarity dominates exact anchors. A target
-            // with several small mutations still outranks one-anchor impostors.
+            // Sparse segment alignment dominates exact-anchor hits; nearby
+            // insertion/deletion shifts cannot erase the true match's rank.
             consider({ start: cursor, end,
                 score: matchingSamples * (slack + 1) + anchorHits - delta });
         }
