@@ -36,13 +36,51 @@ export interface FuzzySearchMetrics {
 let lastIterativeMetrics: FuzzySearchMetrics['iterative'] = null;
 
 /**
+ * The historical divide-and-choose search can miss a near-exact line in a long
+ * document: the edit distance of two entire halves mostly measures their size,
+ * not which half contains the query. For single-line edits, examine bounded
+ * similarly-sized lines before returning a low-confidence coarse result.
+ * This is additive and remains in the existing fuzzy-search worker thread.
+ */
+function refineSingleLineMatch(text: string, query: string, coarse: FuzzyMatch): FuzzyMatch {
+    if (coarse.distance === 0 || query.length < 24 || query.length > 2048 ||
+        query.includes('\n') || query.includes('\r')) return coarse;
+    const slack = Math.max(16, Math.ceil(query.length * 0.25));
+    // A bounded edit-distance work budget keeps worst-case long files and
+    // large queries from adding unbounded CPU to the existing worker search.
+    const maxComparisons = Math.max(4, Math.min(8192,
+        Math.floor(12_000_000 / (query.length * query.length))));
+    let best = coarse;
+    let cursor = 0;
+    let comparisons = 0;
+    while (cursor < text.length && comparisons < maxComparisons) {
+        const newline = text.indexOf('\n', cursor);
+        const rawEnd = newline < 0 ? text.length : newline;
+        const end = rawEnd > cursor && text.charCodeAt(rawEnd - 1) === 13 ? rawEnd - 1 : rawEnd;
+        if (Math.abs(end - cursor - query.length) <= slack) {
+            comparisons++;
+            const candidate = text.substring(cursor, end);
+            const candidateDistance = distance(candidate, query);
+            if (candidateDistance < best.distance) {
+                best = { start: cursor, end, value: candidate, distance: candidateDistance };
+                if (candidateDistance === 0) break;
+            }
+        }
+        if (newline < 0) break;
+        cursor = newline + 1;
+    }
+    return best;
+}
+
+/**
  * Runs a full fuzzy search and returns the match together with the timing
  * metrics that used to be captured inline.
  */
 export function runFuzzySearch(text: string, query: string): { result: FuzzyMatch; metrics: FuzzySearchMetrics } {
     const startTime = performance.now();
     lastIterativeMetrics = null;
-    const result = recursiveFuzzyIndexOf(text, query);
+    const coarse = recursiveFuzzyIndexOf(text, query);
+    const result = refineSingleLineMatch(text, query, coarse);
     return {
         result,
         metrics: {
