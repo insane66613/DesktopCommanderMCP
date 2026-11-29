@@ -69,6 +69,12 @@ function refineSingleLineMatch(text: string, query: string, coarse: FuzzyMatch):
         const offset = Math.round(i * (query.length - anchorLength) / 7);
         return query.substring(offset, offset + anchorLength);
     }))];
+    // A sparse whole-line comparison handles a small edit inside EVERY exact
+    // anchor: those edits should not demote a near match below unrelated lines.
+    // This is a cheap rank, not a substitute for actual edit distance.
+    const sampleCount = Math.min(64, query.length);
+    const sampleOffsets = Array.from({ length: sampleCount }, (_, i) =>
+        Math.round(i * (query.length - 1) / (sampleCount - 1)));
     type Line = { start: number; end: number; score: number };
     const heap: Line[] = [];
     const worse = (a: Line, b: Line): boolean =>
@@ -109,7 +115,15 @@ function refineSingleLineMatch(text: string, query: string, coarse: FuzzyMatch):
             eligible++;
             const value = text.substring(cursor, end);
             const anchorHits = anchors.reduce((n, anchor) => n + Number(value.includes(anchor)), 0);
-            consider({ start: cursor, end, score: anchorHits * (slack + 1) - delta });
+            let matchingSamples = 0;
+            for (const offset of sampleOffsets) {
+                const candidateOffset = Math.round(offset * (value.length - 1) / (query.length - 1));
+                if (query.charCodeAt(offset) === value.charCodeAt(candidateOffset)) matchingSamples++;
+            }
+            // Sparse whole-line similarity dominates exact anchors. A target
+            // with several small mutations still outranks one-anchor impostors.
+            consider({ start: cursor, end,
+                score: matchingSamples * (slack + 1) + anchorHits - delta });
         }
         if (newline < 0) break;
         cursor = newline + 1;

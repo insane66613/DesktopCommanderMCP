@@ -68,6 +68,37 @@ assert.ok(longResult.metrics.refinement?.chosen_from_refinement ||
   longResult.result.distance === 1);
 assert.ok(longResult.metrics.recursive.result_distance >= longResult.result.distance);
 console.log('PASS: late long-query candidate outranks earlier budget-limited candidates');
+// Adversarial: a true near match edits every sampled exact anchor, while four
+// unrelated lines preserve one intact anchor apiece.
+let seed = 0x12345678;
+const adversarialQuery = Array.from({ length: 2048 }, () => {
+  seed ^= seed << 13; seed ^= seed >>> 17; seed ^= seed << 5;
+  return String.fromCharCode(65 + ((seed >>> 0) % 26));
+}).join('');
+const anchorLength = 24;
+const offsets = Array.from({ length: 8 }, (_, i) =>
+  Math.round(i * (adversarialQuery.length - anchorLength) / 7));
+const trueChars = adversarialQuery.split('');
+for (const off of offsets) trueChars[off + 7] = '_';
+const adversarialTarget = trueChars.join('');
+const impostors = offsets.slice(0, 4).map((off, i) => {
+  const c = String.fromCharCode(48 + i);
+  const chars = Array.from({ length: 2048 }, () => c);
+  for (let j = 0; j < anchorLength; j++) chars[off + j] = adversarialQuery[off + j];
+  return chars.join('');
+});
+const adversarialText = [impostors[0], adversarialTarget, ...impostors.slice(1)].join('\n');
+const adversarialCoarse = recursiveFuzzyIndexOf(adversarialText, adversarialQuery);
+assert.notEqual(adversarialCoarse.value, adversarialTarget,
+  'fixture must force recovery beyond coarse recursive selection');
+const adversarialResult = runFuzzySearch(adversarialText, adversarialQuery);
+assert.equal(adversarialResult.result.value, adversarialTarget,
+  'low edit-distance late target must beat exact-anchor-rich impostors');
+assert.equal(adversarialResult.result.distance, 8);
+assert.ok(adversarialResult.metrics.refinement?.budget_exhausted);
+assert.ok(adversarialResult.metrics.refinement?.compared_lines <= 4);
+console.log('PASS: true target survives anchor-poisoned top-K ranking');
+
 const unicodeTarget = 'note_' + 'a'.repeat(60) + '🙂 Commander and buffers';
 const unicodeQuery = unicodeTarget.replace('Commander', 'Comander');
 const windowsLines = 'header\r\n' + unicodeTarget + '\r\nfooter\r\n';
