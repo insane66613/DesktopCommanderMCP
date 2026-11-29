@@ -41,6 +41,7 @@
     "start": "node dist/index.js",
     "start:http": "node dist/http-mcp-bridge.mjs",
     "test:http": "node test/test-http-bridge-native.mjs && node test/test-http-bridge-adversarial.mjs",
+    "test:live-mcp": "node scripts/check-managed-mcp-live.mjs",
     "start:debug": "node --inspect-brk=9229 dist/index.js",
     "setup": "node scripts/assert-build-isolated.mjs && npm install --include=dev && npm run build && node setup-claude-server.js",
     "setup:debug": "node scripts/assert-build-isolated.mjs && npm install && npm run build && node setup-claude-server.js --debug",
