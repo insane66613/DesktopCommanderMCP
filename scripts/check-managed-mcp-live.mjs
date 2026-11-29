@@ -1,9 +1,12 @@
 #!/usr/bin/env node
 /** Native read-only managed MCP release check: two ports, exact tools, pinned runtime.
+ * Default expected cwd is derived from the Portal's independent release-integrity
+ * attestation of the installed compiled files, not from the server's own claim.
  * Override DESKCOMMAND_LIVE_EXPECTED_CWD when intentionally changing releases.
  * Usage: npm run test:live-mcp [-- http://127.0.0.1:3020/mcp ...]
  */
 import path from 'node:path';
+import { execFileSync } from 'node:child_process';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 
@@ -11,10 +14,26 @@ const targets = process.argv.length > 2 ? process.argv.slice(2) : [
   'http://127.0.0.1:3020/mcp', 'http://127.0.0.1:3022/mcp',
 ];
 const override = process.env.DESKCOMMAND_LIVE_EXPECTED_CWD;
-const expectedRoot = override === undefined
-  ? (process.platform === 'win32'
-    ? 'X:/MCP/releases/desktopcommander-wave21-config-ui-b98eb8b6-20261128' : '')
-  : override.trim();
+function attestInstalledRoot() {
+  const command = [
+    "$ErrorActionPreference = 'Stop'",
+    "$r = & 'X:/Code/sanity-cloud-ai-portal/scripts/Assert-DesktopCommanderReleaseIntegrity.ps1' -InstallDir 'X:/Code/DesktopCommanderMCP' -ReleaseRoot 'X:/MCP/releases'",
+    "if ($r.Verified -ne $true) { throw 'Installed release not verified' }",
+    '[Console]::Out.Write([string]$r.ReleaseDirectory)',
+  ].join('; ');
+  return execFileSync('pwsh.exe', ['-NoProfile', '-NonInteractive', '-Command', command], {
+    encoding: 'utf8', windowsHide: true, timeout: 90_000,
+  }).trim();
+}
+let expectedRoot;
+try {
+  expectedRoot = override === undefined
+    ? (process.platform === 'win32' ? attestInstalledRoot() : '')
+    : override.trim();
+} catch (error) {
+  console.error('FAIL: independent installed-release attestation: ' + String(error));
+  process.exit(1);
+}
 const expected = new Set([
   'get_environment_info', 'get_config', 'set_config_value',
   'read_file', 'read_multiple_files', 'write_file', 'receive_file',
@@ -54,11 +73,11 @@ async function boundedCleanup(name, fn) {
 let failures = 0;
 if (!expectedRoot || !path.isAbsolute(expectedRoot)) {
   console.error('FAIL: expected release root must be an absolute path; source=' +
-    (override === undefined ? 'built-in pin' : 'DESKCOMMAND_LIVE_EXPECTED_CWD override'));
+    (override === undefined ? 'Portal installed-release attestation' : 'DESKCOMMAND_LIVE_EXPECTED_CWD override'));
   process.exit(1);
 }
 console.log('EXPECTED_MANAGED_RELEASE=' + normalizeCwd(expectedRoot) +
-  ' source=' + (override === undefined ? 'built-in pin' : 'environment override'));
+  ' source=' + (override === undefined ? 'Portal installed-release attestation' : 'environment override'));
 for (const rawTarget of targets) {
   let label = '(rejected endpoint)';
   let transport;
