@@ -5,6 +5,7 @@
 
 import type ExcelJS from 'exceljs';
 import fs from 'fs/promises';
+import { runExcelOperation } from './excel-worker-client.js';
 import {
     FileHandler,
     ReadOptions,
@@ -70,6 +71,7 @@ interface ExcelMetadata {
  * Supports: .xlsx, .xls, .xlsm files
  */
 export class ExcelFileHandler implements FileHandler {
+    constructor(private readonly local = false) {}
 
     canHandle(path: string): boolean {
         const ext = path.toLowerCase();
@@ -77,6 +79,10 @@ export class ExcelFileHandler implements FileHandler {
     }
 
     async read(path: string, options?: ReadOptions): Promise<FileResult> {
+        if (!this.local) {
+            const { signal: _signal, ...serializable } = options ?? {};
+            return runExcelOperation<FileResult>('read', [path, serializable]);
+        }
         await this.checkFileSize(path);
 
         const workbook = await newWorkbook();
@@ -119,6 +125,7 @@ ${JSON.stringify(data)}`;
     }
 
     async write(path: string, content: any, mode?: 'rewrite' | 'append'): Promise<void> {
+        if (!this.local) return runExcelOperation<void>('write', [path, content, mode]);
         // Check existing file size if it exists
         try {
             await this.checkFileSize(path);
@@ -200,6 +207,7 @@ ${JSON.stringify(data)}`;
     }
 
     async editRange(path: string, range: string, content: any, options?: Record<string, any>): Promise<EditResult> {
+        if (!this.local) return runExcelOperation<EditResult>('editRange', [path, range, content, options]);
         // Verify file exists and check size
         try {
             await this.checkFileSize(path);
@@ -298,6 +306,7 @@ ${JSON.stringify(data)}`;
         const stats = await fs.stat(path);
 
         try {
+            if (!this.local) return await runExcelOperation<FileInfo>('getInfo', [path]);
             const workbook = await newWorkbook();
             await workbook.xlsx.readFile(path);
             const metadata = await this.extractMetadata(workbook, path);

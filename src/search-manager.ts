@@ -7,7 +7,7 @@ import { validatePath } from './tools/filesystem.js';
 import { capture } from './utils/capture.js';
 import { getRipgrepPath } from './utils/ripgrep-resolver.js';
 import { isExcelFile } from './utils/files/index.js';
-import { loadExcelJS } from './utils/files/excel.js';
+import { runExcelOperation } from './utils/files/excel-worker-client.js';
 import { loadPizZip } from './utils/files/docx.js';
 
 export interface SearchResult {
@@ -484,8 +484,6 @@ export interface SearchSessionOptions {
     filePattern?: string,
     _literalSearch?: boolean
   ): Promise<SearchResult[]> {
-    const results: SearchResult[] = [];
-
     // Office file search always uses literal matching to prevent ReDoS.
     // Regex patterns are treated as literal strings — this is intentional.
     const searchTerm = ignoreCase ? pattern.toLowerCase() : pattern;
@@ -516,75 +514,8 @@ export interface SearchSessionOptions {
       });
     }
 
-    // ExcelJS, to search all sheets
-    const ExcelJS = await loadExcelJS();
-
-    for (const filePath of excelFiles) {
-      if (maxResults && results.length >= maxResults) break;
-
-      try {
-        const workbook = new ExcelJS.Workbook();
-        await workbook.xlsx.readFile(filePath);
-
-        // Search ALL sheets in the workbook (row-wise for speed and cross-column matching)
-        for (const worksheet of workbook.worksheets) {
-          if (maxResults && results.length >= maxResults) break;
-
-          const sheetName = worksheet.name;
-
-          // Iterate through rows (faster than cell-by-cell)
-          worksheet.eachRow({ includeEmpty: false }, (row, rowNumber) => {
-            if (maxResults && results.length >= maxResults) return;
-
-            // Build a concatenated string of all cell values in the row
-            const rowValues: string[] = [];
-            row.eachCell({ includeEmpty: false }, (cell) => {
-              if (cell.value === null || cell.value === undefined) return;
-
-              let cellStr: string;
-              if (typeof cell.value === 'object') {
-                if ('result' in cell.value) {
-                  cellStr = String(cell.value.result ?? '');
-                } else if ('richText' in cell.value) {
-                  cellStr = (cell.value as any).richText.map((rt: any) => rt.text).join('');
-                } else if ('text' in cell.value) {
-                  cellStr = String((cell.value as any).text);
-                } else {
-                  cellStr = String(cell.value);
-                }
-              } else {
-                cellStr = String(cell.value);
-              }
-
-              if (cellStr.trim()) {
-                rowValues.push(cellStr);
-              }
-            });
-
-            // Join all cell values with space for cross-column matching
-            const rowText = rowValues.join(' ');
-
-            const textToSearch = ignoreCase ? rowText.toLowerCase() : rowText;
-            const matchIndex = textToSearch.indexOf(searchTerm);
-            if (matchIndex !== -1) {
-              const matchContext = this.getMatchContext(rowText, matchIndex, searchTerm.length);
-
-              results.push({
-                file: `${filePath}:${sheetName}!Row${rowNumber}`,
-                line: rowNumber,
-                match: matchContext,
-                type: 'content'
-              });
-            }
-          });
-        }
-      } catch (error) {
-        // Skip files that can't be read (permission issues, corrupted, etc.)
-        continue;
-      }
-    }
-
-    return results;
+    if (!excelFiles.length) return [];
+    return runExcelOperation<SearchResult[]>('search', [excelFiles, searchTerm, ignoreCase, maxResults]);
   }
 
   /**

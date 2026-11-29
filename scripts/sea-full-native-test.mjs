@@ -42,6 +42,16 @@ try {
   } });
   assert.equal(write.isError, undefined, 'write_file must work');
   assert.equal((await fs.readFile(path.join(home, 'sea-written.txt'), 'utf8')).trim(), 'WAVE26_WRITE_OK');
+  const workbook = path.join(home, 'sea-excel.xlsx');
+  const excelWrite = await client.callTool({ name: 'write_file', arguments: {
+    path: workbook, content: JSON.stringify([['SEA_EXCEL_WORKER_OK', 56]]), mode: 'rewrite',
+  } });
+  assert.equal(excelWrite.isError, undefined, JSON.stringify(excelWrite));
+  assert.ok((await fs.stat(workbook)).size > 0);
+  const excelRead = await client.callTool({ name: 'read_file', arguments: { path: workbook } });
+  assert.equal(excelRead.isError, undefined, JSON.stringify(excelRead));
+  assert.match(JSON.stringify(excelRead.content), /SEA_EXCEL_WORKER_OK/);
+  console.log('SEA_EXCEL_WORKER_PASS');
   const directory = await client.callTool({ name: 'list_directory',
     arguments: { path: home, depth: 1 } });
   assert.equal(directory.isError, undefined, 'list_directory must work');
