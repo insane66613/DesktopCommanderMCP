@@ -200,6 +200,29 @@ try {
   await fs.writeFile(logPath, 'TAP version 13\n# pass 3\n# fail 1\n# skipped 2\n');
   assert.equal((await summarizeTestLog({path:logPath,exitCode:1})).countsComplete,true,
     'Genuine headingless TAP remains supported');
+  // A duration is the exact authoritative boundary, not a prefix that can
+  // hide malformed count rows or arbitrary prose after numeric characters.
+  for (const goodDuration of ['Total duration: 1ms',
+    'Total duration: 742737ms (742.7s)']) {
+    await fs.writeFile(logPath, structured.replace('Total duration: 742737ms', goodDuration));
+    const good = await summarizeTestLog({path:logPath,exitCode:0});
+    assert.deepEqual([good.passed,good.failed,good.skipped,good.countsComplete],
+      [262,0,5,true],'exact duration '+goodDuration);
+  }
+  for (const badDuration of [
+    'Total duration: 1garbage',
+    'Total duration: 1 Failed: unknown',
+    'Total duration: 1 Overall Results:',
+    'Total duration: 742737ms MALFORMED',
+    'Total duration: 742737ms (742.7s) Failed: unknown',
+    'Total duration: ' + '9'.repeat(400) + 'ms',
+    'Total duration: 1ms\nFailed: unknown',
+    'Total duration: 1ms\nUnrecognized trailing text',
+  ]) {
+    await fs.writeFile(logPath, structured.replace('Total duration: 742737ms',badDuration));
+    const bad = await summarizeTestLog({path:logPath,exitCode:0});
+    assert.equal(bad.countsComplete,false,'malformed duration '+badDuration.slice(0,60));
+  }
   console.log('PASS bounded Git source inspection, duplicate detection, SHA-256, budget enforcement, secret rejection, structured test logs');
 } finally {
   await fs.rm(dir, { recursive: true, force: true });

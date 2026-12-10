@@ -203,13 +203,21 @@ export async function summarizeTestLog(input: TestLogSummaryInput) {
     const first = allRows.findIndex((row, index) => index > 0 && row.length > 0);
     const region = first >= 0 && /^Overall Results:$/i.test(allRows[first])
       ? allRows.slice(first + 1) : [];
-    const durationIndex = region.findIndex(row => /^Total duration:\s*\d+/i.test(row));
+    // One strict duration grammar both locates and validates the boundary.
+    // The actual runner uses 754150ms (754.1s); a bare number or appended
+    // diagnostic text is never a valid terminator.
+    const durationRow = /^Total duration:\s*\d{1,15}ms(?: \(\d{1,15}(?:\.\d{1,3})?s\))?$/i;
+    const durationIndex = region.findIndex(row => durationRow.test(row));
     const rows = durationIndex >= 0 ? region.slice(0, durationIndex + 1) : region;
+    const afterDuration = durationIndex >= 0 ? region.slice(durationIndex + 1) : [];
+    const nextSection = afterDuration.find(row => row.length > 0);
+    const trailingBoundaryValid = nextSection === undefined
+      || /^(?:Skipped Checks|Performance Summary):$/i.test(nextSection);
     // Require ONLY count rows and optional duration in the authoritative
     // block; unknown prose (including fragmented headings) is ambiguous.
     const expectedRow = /^(?:(?:\u2713|\u2717|\u26A0\uFE0F?|\u0393\u00A3\u00F4|\u0393\u00A3\u00F9|\u0393\u00DC\u00E1\u2229\u2555\u00C5)\s+)?(?:Total tests|Passed|Failed|Skipped checks):\s*\d+$/;
-    const unexpected = rows.some(row => row.length > 0 && !expectedRow.test(row)
-      && !/^Total duration:\s*\d+/i.test(row));
+    const unexpected = !trailingBoundaryValid || rows.some(row => row.length > 0
+      && !expectedRow.test(row) && !durationRow.test(row));
     // Windows consoles can decode UTF-8 status bytes using OEM CP437.
     const prefix = '(?:\u2713|\u2717|\u26A0\uFE0F?|\u0393\u00A3\u00F4|\u0393\u00A3\u00F9|\u0393\u00DC\u00E1\u2229\u2555\u00C5)';
     const label = (name: string): number | null => {
