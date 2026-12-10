@@ -1499,6 +1499,7 @@ server.setRequestHandler(ListToolsRequestSchema, async () => {
 import * as handlers from './handlers/index.js';
 import { ServerResult } from './types.js';
 import { budgetToolResponse, serializedBytes } from './utils/response-budget.js';
+import { AdmissionFrozenError, withDurableToolAdmission } from './utils/durable-tool-admission.js';
 
 server.setRequestHandler(SetLevelRequestSchema, async (request) => {
     global.mcpTransport?.setLogLevel(request.params.level);
@@ -1515,7 +1516,13 @@ server.setRequestHandler(CallToolRequestSchema, async (request: CallToolRequest,
     let result: ServerResult | undefined;
     let bounded: ServerResult | undefined;
     try {
-        result = await executeCallToolRequest(request, extra?.signal);
+        try {
+            result = await withDurableToolAdmission(() => executeCallToolRequest(request, extra?.signal), extra?.signal);
+        } catch (error) {
+            if (!(error instanceof AdmissionFrozenError)) throw error;
+            toolRequestOutcomes.get(request)!.outcome = 'maintenance_not_started';
+            result = { content: [{ type: 'text', text: error.message }], isError: true };
+        }
         bounded = budgetToolResponse(result);
         return bounded;
     } finally {

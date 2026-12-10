@@ -37,7 +37,7 @@ function redactNativeResourceOutput(output: ServerResult): ServerResult {
 export interface ToolCallOutcome {
   request_id: string;
   attempt: 0 | 1;
-  outcome?: 'success' | 'error' | 'handler_exception';
+  outcome?: 'success' | 'error' | 'handler_exception' | 'maintenance_not_started';
   argument_bytes?: number;
   response_bytes?: number;
   started_at?: string;
