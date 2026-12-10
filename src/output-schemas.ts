@@ -147,9 +147,62 @@ const SEARCH_LIST_OUTPUT_SCHEMA: JsonSchema = {
   additionalProperties: true,
 };
 
+const ENVIRONMENT_INFO_OUTPUT_SCHEMA: JsonSchema = {
+  type: 'object',
+  required: ['capturedAt', 'runtime', 'process', 'system'],
+  properties: {
+    capturedAt: { type: 'string' },
+    runtime: {
+      type: 'object', required: ['locale', 'timeZone'],
+      properties: { locale: { type: 'string' }, timeZone: { type: ['string', 'null'] } },
+      additionalProperties: true,
+    },
+    process: {
+      type: 'object', required: ['pid', 'parentPid', 'uptimeSeconds', 'cwd', 'nodeVersion', 'memoryBytes'],
+      properties: {
+        pid: { type: 'integer' }, parentPid: { type: 'integer' },
+        uptimeSeconds: { type: 'integer' }, cwd: { type: 'string' }, nodeVersion: { type: 'string' },
+        memoryBytes: { type: 'object', additionalProperties: { type: 'number' } },
+      },
+      additionalProperties: true,
+    },
+    system: {
+      type: 'object', required: ['platform', 'architecture', 'osType', 'endianness', 'release',
+        'hostname', 'cpuCount', 'totalMemoryBytes', 'freeMemoryBytes', 'uptimeSeconds'],
+      properties: {
+        platform: { type: 'string' }, architecture: { type: 'string' },
+        osType: { type: 'string' }, endianness: { type: 'string' },
+        release: { type: 'string' }, hostname: { type: 'string' },
+        cpuCount: { type: 'integer' }, totalMemoryBytes: { type: 'number' },
+        freeMemoryBytes: { type: 'number' }, uptimeSeconds: { type: 'integer' },
+      },
+      additionalProperties: true,
+    },
+    networkInterfaces: { type: 'array', items: { type: 'object', additionalProperties: true } },
+    environmentVariableNames: { type: 'array', items: { type: 'string' } },
+    environmentVariableNamesTruncated: { type: 'boolean' },
+  },
+  additionalProperties: true,
+};
+
+const REPO_SNAPSHOT_OUTPUT_SCHEMA: JsonSchema = {
+  type: 'object',
+  required: ['filePath', 'sha256', 'byteCount', 'sourceCommit', 'fileCount',
+    'manifestName', 'transferMode', 'success'],
+  properties: {
+    filePath: { type: 'string' }, sha256: { type: 'string', pattern: '^[a-fA-F0-9]{64}$' },
+    byteCount: { type: 'integer' }, sourceCommit: { type: 'string', pattern: '^[a-fA-F0-9]{40,64}$' },
+    fileCount: { type: 'integer' }, manifestName: { type: 'string' },
+    transferMode: { type: 'string', const: 'mcp_resource_link' }, success: { type: 'boolean' },
+  },
+  additionalProperties: true,
+};
+
 export const OUTPUT_SCHEMAS: Record<string, JsonSchema> = {
   get_config: GET_CONFIG_OUTPUT_SCHEMA,
+  get_environment_info: ENVIRONMENT_INFO_OUTPUT_SCHEMA,
   set_config_value: ACTION_RESULT_SCHEMA,
+  create_repo_snapshot: REPO_SNAPSHOT_OUTPUT_SCHEMA,
   // Some MCP adapters expose structuredContent rather than content[]. File tools
   // must advertise the text-bearing structured fallback as well as keep content[].
   read_file: FILE_PREVIEW_OUTPUT_SCHEMA,
