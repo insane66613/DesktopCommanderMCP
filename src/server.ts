@@ -451,7 +451,7 @@ server.setRequestHandler(ListToolsRequestSchema, async () => {
                         Read authorized local files and URLs. Prefer explicit bounded ranges.
                         Text: offset is 0-based; negative offset tails N lines; length caps lines.
                         Alternatively view_range=[start,end] uses 1-based inclusive lines; end=-1
-                        respects the configured limit. Do not combine view_range with offset/length.
+                        respects the configured limit. Cannot be combined with offset or length.
                         URL reads require isUrl=true and always read the entire URL response.
                         Excel: sheet name/index and range="A1:D100" (FROM:TO required).
                         PDF: offset/length paginate pages, text as Markdown plus available images.
