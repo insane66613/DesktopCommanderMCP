@@ -36,6 +36,7 @@ import {
     InspectRepoIdentityArgsSchema,
     StageRepoPatchArgsSchema,
     InspectSourceBatchArgsSchema,
+    ContextIndexArgsSchema,
     SummarizeTestLogArgsSchema,
     CreateDirectoryArgsSchema,
     ListDirectoryArgsSchema,
@@ -51,6 +52,7 @@ import { downloadReceivedFile } from '../utils/receive-download.js';
 import { createRepoSnapshot } from '../utils/repo-snapshot.js';
 import { inspectRepoIdentity, stageRepoPatch } from '../utils/repo-coding-transaction.js';
 import { inspectSourceBatch, summarizeTestLog } from '../utils/coding-inspection.js';
+import { queryContextIndex } from '../utils/context-intelligence.js';
 import { retainNativeSnapshotBytes, releaseNativeSnapshot } from '../utils/native-snapshot-resource.js';
 import { resolvePreviewFileType } from '../ui/file-preview/shared/preview-file-types.js';
 
@@ -461,6 +463,23 @@ export async function handleInspectSourceBatch(args: unknown): Promise<ServerRes
         if (serializedBytes(response) > MAX_TOOL_RESPONSE_BYTES) {
             return createErrorResponse('Requested batch exceeds the full MCP response budget; reduce maxTotalBytes or requested ranges');
         }
+        return response;
+    } catch (error) {
+        return createErrorResponse(error instanceof Error ? error.message : String(error));
+    }
+}
+
+export async function handleQueryContextIndex(args: unknown): Promise<ServerResult> {
+    try {
+        const parsed = ContextIndexArgsSchema.parse(args);
+        const result = queryContextIndex(parsed);
+        const response: ServerResult = {
+            content: [{type: 'text',text: 'Context discovery for ' + parsed.repository +
+                ', commit ' + result.commit + '. Verify exact source with inspect_source_batch.'}],
+            structuredContent: {...result},
+        };
+        if (serializedBytes(response) > MAX_TOOL_RESPONSE_BYTES)
+            return createErrorResponse('Context discovery exceeds MCP response budget');
         return response;
     } catch (error) {
         return createErrorResponse(error instanceof Error ? error.message : String(error));

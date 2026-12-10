@@ -46,6 +46,7 @@ import {
     InspectRepoIdentityArgsSchema,
     StageRepoPatchArgsSchema,
     InspectSourceBatchArgsSchema,
+    ContextIndexArgsSchema,
     SummarizeTestLogArgsSchema,
     CreateDirectoryArgsSchema,
     ListDirectoryArgsSchema,
@@ -718,9 +719,16 @@ server.setRequestHandler(ListToolsRequestSchema, async () => {
             },
             {
                 name: "inspect_source_batch",
-                description: "Read up to 20 source slices from an exact Git commit, by explicit range or unique lexical function declaration in an explicit file. Optional exact_utf8 preserves original line endings and byte offsets. Aggregate output ≤16 KiB, SHA-256 receipts, estimated tokens, repeated-read flags. Refuses secret-like names, binary and unsupported paths. No working-tree mutations.",
+                description: "Read up to 20 source slices from an exact Git commit, by explicit range or unique lexical function declaration in an explicit file. Optional exact_utf8 preserves original line endings and byte offsets. Selected source content ≤16 KiB; serialized response metadata is bounded separately. SHA-256 receipts, estimated tokens, repeated-read flags. Refuses secret-like names, binary and unsupported paths. No working-tree mutations.",
                 inputSchema: zodToJsonSchema(InspectSourceBatchArgsSchema),
                 annotations: { title: "Inspect Bounded Git Source Batch", readOnlyHint: true,
+                    destructiveHint: false, openWorldHint: false },
+            },
+            {
+                name: "query_context_index",
+                description: "Optional read-only discovery over owner-prepared local Graphify or Context Mode indexes. Requires a canonical alias and valid current main-commit and graph SHA-256. Returns bounded source locators, not exact source or authenticated per-agent context. Verify with inspect_source_batch; unavailable indexes fail closed.",
+                inputSchema: zodToJsonSchema(ContextIndexArgsSchema),
+                annotations: { title: "Query Canonical Code Context", readOnlyHint: true,
                     destructiveHint: false, openWorldHint: false },
             },
             {
@@ -1897,6 +1905,10 @@ async function handleCallToolRequestCore(request: CallToolRequest, signal?: Abor
 
             case "inspect_source_batch":
                 result = await handlers.handleInspectSourceBatch(args);
+                break;
+
+            case "query_context_index":
+                result = await handlers.handleQueryContextIndex(args);
                 break;
 
             case "summarize_test_log":

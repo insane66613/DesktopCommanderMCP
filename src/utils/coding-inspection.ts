@@ -3,6 +3,7 @@ import { createHash } from 'node:crypto';
 import { open, realpath, stat } from 'node:fs/promises';
 import path from 'node:path';
 import { inspectRepoIdentity, isSafeRepoSourcePath } from './repo-coding-transaction.js';
+import { maskNonCode } from './lexical-declaration-mask.js';
 
 const MAX_FILE_BYTES = 512 * 1024;
 const MAX_LOG_BYTES = 2 * 1024 * 1024;
@@ -72,7 +73,11 @@ function git(repo: string, args: string[], maxBuffer = MAX_FILE_BYTES + 1024): B
 
 const sha256 = (data: Buffer) => createHash('sha256').update(data).digest('hex');
 
-export async function inspectSourceBatch(input: InspectSourceBatchInput) {
+export async function inspectSourceBatch(
+  input: InspectSourceBatchInput,
+  // Internal deterministic race-test hook. Not exposed by the MCP argument schema.
+  beforeFinalHeadCheck?: () => void | Promise<void>,
+) {
   if (!/^[a-fA-F0-9]{40,64}$/.test(input.expectedCommit)) {
     throw new Error('expectedCommit must be an exact Git object ID');
   }
@@ -172,6 +177,7 @@ export async function inspectSourceBatch(input: InspectSourceBatchInput) {
   // Offsets are computed from original Git bytes, never from a normalized
   // string. Cache only within the request; no caller output is persisted.
   const byteOffsets = new Map<string, number[]>();
+  const lexicalLineCache = new Map<string, string[]>();
   let totalBytes = 0;
   let repeatedReads = 0;
   let omittedBytes = 0;
@@ -180,11 +186,16 @@ export async function inspectSourceBatch(input: InspectSourceBatchInput) {
     const { blob, lines } = blobCache.get(objectId)!;
     let startLine: number, endLine: number;
     if (req.kind === 'symbol') {
-      // Lexical declaration locator, not a semantic AST or exhaustive search.
-      // Restrict it to an explicit already-authorized committed file.
+      // Mask comments and quoted content before matching declaration lines.
+      // This is a bounded lexical locator, not a complete TypeScript AST.
+      let lexicalLines = lexicalLineCache.get(objectId);
+      if (!lexicalLines) {
+        lexicalLines = maskNonCode(blob.toString('utf8')).split(/\r?\n/);
+        lexicalLineCache.set(objectId, lexicalLines);
+      }
       const matches: number[] = [];
       for (let i = 0; i < lines.length; i++) {
-        const declaration = /^\s*(?:export\s+)?(?:default\s+)?(?:async\s+)?function\s+([A-Za-z_$][A-Za-z0-9_$]*)\s*\(/.exec(lines[i]);
+        const declaration = /^\s*(?:export\s+)?(?:default\s+)?(?:async\s+)?function\s+([A-Za-z_$][A-Za-z0-9_$]*)\s*\(/.exec(lexicalLines[i] ?? '');
         if (declaration?.[1] === req.symbol) matches.push(i + 1);
       }
       if (matches.length !== 1) throw new Error('Expected a unique declaration for symbol: ' + req.symbol);
@@ -192,6 +203,9 @@ export async function inspectSourceBatch(input: InspectSourceBatchInput) {
       endLine = startLine + req.followingLines;
     } else {
       startLine = req.startLine; endLine = req.endLine;
+    }
+    if (exactEncoding && blob.length === 0) {
+      throw new Error('Empty committed file has no selectable source lines');
     }
     if (endLine > lines.length) {
       throw new Error('Requested range exceeds committed file line count');
@@ -206,8 +220,8 @@ export async function inspectSourceBatch(input: InspectSourceBatchInput) {
         if (offsets.at(-1) !== blob.length) offsets.push(blob.length);
         byteOffsets.set(objectId, offsets);
       }
-      byteStart = offsets[startLine - 1];
-      byteEndExclusive = offsets[endLine];
+      byteStart = offsets[startLine - 1] ?? blob.length;
+      byteEndExclusive = offsets[endLine] ?? blob.length;
       bytes = blob.subarray(byteStart, byteEndExclusive);
     } else {
       bytes = Buffer.from(lines.slice(startLine - 1, endLine).join('\n'), 'utf8');
@@ -246,6 +260,7 @@ export async function inspectSourceBatch(input: InspectSourceBatchInput) {
   }
   // The optional evidence/discovery mode rejects a changed HEAD instead of
   // silently returning a stale graph coordinate. Legacy path remains unchanged.
+  await beforeFinalHeadCheck?.();
   if ((exactEncoding || requests.some(req => req.kind === 'symbol')) &&
       git(identity.repoPath, ['rev-parse', 'HEAD']).toString('utf8').trim().toLowerCase() !== identity.commit.toLowerCase())
     throw new Error('Source commit changed during inspection');

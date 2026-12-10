@@ -202,6 +202,13 @@ export const InspectSourceBatchArgsSchema = z.object({
   maxEstimatedTokens: z.number().int().min(1).max(4000).optional(),
 });
 
+export const ContextIndexArgsSchema = z.object({
+  repository: z.enum(['deskcommand', 'aigentai', 'notion2api', 'portal']),
+  mode: z.enum(['graph', 'context']),
+  query: z.string().trim().min(2).max(180),
+  maxResults: z.number().int().min(1).max(10).optional(),
+});
+
 export const SummarizeTestLogArgsSchema = z.object({
   path: z.string(),
   exitCode: z.number().int().optional(),
@@ -414,6 +421,7 @@ export const toolArgSchemas: Record<string, z.ZodTypeAny> = {
   inspect_repo_identity: InspectRepoIdentityArgsSchema,
   stage_repo_patch: StageRepoPatchArgsSchema,
   inspect_source_batch: InspectSourceBatchArgsSchema,
+  query_context_index: ContextIndexArgsSchema,
   summarize_test_log: SummarizeTestLogArgsSchema,
   write_pdf: WritePdfArgsSchema,
   create_directory: CreateDirectoryArgsSchema,
