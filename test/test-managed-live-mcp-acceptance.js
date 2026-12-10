@@ -10,15 +10,17 @@ const expectedRoot = process.platform === 'win32' ? 'C:/wave42/expected-release'
 const names = [
   'get_environment_info', 'get_config', 'set_config_value',
   'read_file', 'read_multiple_files', 'write_file', 'receive_file',
-  'export_project_file', 'write_pdf', 'create_directory',
+  'export_project_file', 'create_repo_snapshot', 'write_pdf', 'create_directory',
   'list_directory', 'move_file', 'start_search',
   'get_more_search_results', 'stop_search', 'list_searches',
   'get_file_info', 'edit_block', 'start_process',
   'read_process_output', 'interact_with_process', 'force_terminate',
   'list_sessions', 'list_processes', 'kill_process', 'get_usage_stats',
   'get_recent_tool_calls', 'give_feedback_to_desktop_commander', 'get_prompts',
+  'inspect_repo_identity', 'stage_repo_patch', 'inspect_source_batch',
+  'summarize_test_log', 'get_coding_efficiency',
 ];
-assert.equal(new Set(names).size, 29);
+assert.equal(new Set(names).size, 35);
 
 function makeServer(kind, counters) {
   return http.createServer(async (req, res) => {
