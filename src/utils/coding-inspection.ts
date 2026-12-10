@@ -1,0 +1,181 @@
+import { execFileSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import { open, realpath, stat } from 'node:fs/promises';
+import path from 'node:path';
+import { inspectRepoIdentity, isSafeRepoSourcePath } from './repo-coding-transaction.js';
+
+const MAX_FILE_BYTES = 512 * 1024;
+const MAX_LOG_BYTES = 2 * 1024 * 1024;
+const MAX_BATCH_BYTES = 16 * 1024;
+const recentReads = new Map<string, number>();
+
+export interface SourceSliceRequest {
+  path: string;
+  startLine: number;
+  endLine: number;
+}
+
+export interface InspectSourceBatchInput {
+  repoPath: string;
+  expectedCommit: string;
+  requests: SourceSliceRequest[];
+  maxTotalBytes?: number;
+  maxEstimatedTokens?: number;
+}
+
+function git(repo: string, args: string[], maxBuffer = MAX_FILE_BYTES + 1024): Buffer {
+  return execFileSync('git', ['-C', repo, ...args], {
+    encoding: 'buffer', windowsHide: true, timeout: 30000, maxBuffer,
+    stdio: ['ignore', 'pipe', 'pipe'],
+  }) as Buffer;
+}
+
+const sha256 = (data: Buffer) => createHash('sha256').update(data).digest('hex');
+
+export async function inspectSourceBatch(input: InspectSourceBatchInput) {
+  if (!/^[a-fA-F0-9]{40,64}$/.test(input.expectedCommit)) {
+    throw new Error('expectedCommit must be an exact Git object ID');
+  }
+  if (!Array.isArray(input.requests) || input.requests.length < 1 || input.requests.length > 20) {
+    throw new Error('Provide 1-20 bounded source slices');
+  }
+  const maxTotalBytes = input.maxTotalBytes ?? MAX_BATCH_BYTES;
+  if (!Number.isInteger(maxTotalBytes) || maxTotalBytes < 512 || maxTotalBytes > MAX_BATCH_BYTES) {
+    throw new Error('maxTotalBytes must be 512-16384 bytes');
+  }
+  const maxEstimatedTokens = input.maxEstimatedTokens ?? 4000;
+  if (!Number.isInteger(maxEstimatedTokens) || maxEstimatedTokens < 1 || maxEstimatedTokens > 4000) {
+    throw new Error('maxEstimatedTokens must be an integer from 1 to 4000');
+  }
+  const identity = await inspectRepoIdentity(input.repoPath);
+  if (identity.commit.toLowerCase() !== input.expectedCommit.toLowerCase()) {
+    throw new Error('Source commit mismatch');
+  }
+  const files: Array<{
+    path: string; startLine: number; endLine: number; totalLines: number;
+    blobSha256: string; selectedSha256: string; content: string;
+    returnedBytes: number; estimatedTokens: number; repeatedRead: boolean;
+  }> = [];
+  let totalBytes = 0;
+  let repeatedReads = 0;
+  const blobCache = new Map<string, { blob: Buffer; lines: string[] }>();
+  for (const req of input.requests) {
+    if (!req || !isSafeRepoSourcePath(req.path)) throw new Error('Unsafe source path');
+    if (!Number.isSafeInteger(req.startLine) || !Number.isSafeInteger(req.endLine)
+      || req.startLine < 1 || req.endLine < req.startLine
+      || req.endLine - req.startLine + 1 > 500) {
+      throw new Error('Each slice must request 1-500 lines with 1-based positive bounds');
+    }
+    const entry = git(identity.repoPath, ['ls-tree', identity.commit, '--', req.path])
+      .toString('utf8').trim();
+    const match = /^(100644|100755) blob ([a-f0-9]+)\t(.+)$/.exec(entry);
+    if (!match || match[3] !== req.path) {
+      throw new Error('Not an exact committed regular file: ' + req.path);
+    }
+    let cached = blobCache.get(match[2]);
+    if (!cached) {
+      const blob = git(identity.repoPath, ['cat-file', 'blob', match[2]]);
+      if (blob.length > MAX_FILE_BYTES) throw new Error('Source file exceeds 512 KiB');
+      const source = blob.toString('utf8');
+      if (Buffer.compare(Buffer.from(source, 'utf8'), blob) !== 0 || source.includes('\0')) {
+        throw new Error('Non-UTF-8 or binary source file rejected');
+      }
+      const lines = source.split(/\r?\n/);
+      if (lines.at(-1) === '') lines.pop();
+      cached = { blob, lines };
+      blobCache.set(match[2], cached);
+    }
+    const { blob, lines } = cached;
+    if (req.endLine > lines.length) {
+      throw new Error('Requested range exceeds committed file line count');
+    }
+    const content = lines.slice(req.startLine - 1, req.endLine).join('\n');
+    const bytes = Buffer.from(content, 'utf8');
+    totalBytes += bytes.length;
+    if (totalBytes > maxTotalBytes) {
+      throw new Error('Requested source slices exceed explicit aggregate byte budget; reduce ranges');
+    }
+    if (Math.ceil(totalBytes / 4) > maxEstimatedTokens) {
+      throw new Error('Estimated source tokens exceed explicit budget; reduce ranges');
+    }
+    const signature = sha256(Buffer.from(identity.gitCommonDirectory + '\n' +
+      identity.commit + '\n' + match[2] + '\n' + req.startLine + ':' + req.endLine));
+    const repeatedRead = recentReads.has(signature);
+    if (repeatedRead) repeatedReads++;
+    recentReads.delete(signature);
+    recentReads.set(signature, Date.now());
+    while (recentReads.size > 512) {
+      const first = recentReads.keys().next().value;
+      if (first === undefined) break;
+      recentReads.delete(first);
+    }
+    files.push({
+      path: req.path, startLine: req.startLine, endLine: Math.min(req.endLine, lines.length),
+      totalLines: lines.length, blobSha256: sha256(blob), selectedSha256: sha256(bytes),
+      content, returnedBytes: bytes.length, estimatedTokens: Math.ceil(bytes.length / 4),
+      repeatedRead,
+    });
+  }
+  return {
+    success: true, sourceCommit: identity.commit, sourceKind: 'committed_git_objects',
+    estimatedTokensMethod: 'UTF-8 bytes divided by four; NOT an actual model tokenizer',
+    files, returnedBytes: totalBytes, estimatedTokens: Math.ceil(totalBytes / 4),
+    repeatedReads, actualContextRemaining: null,
+  };
+}
+
+export interface TestLogSummaryInput {
+  path: string;
+  exitCode?: number;
+  maxDiagnosticLines?: number;
+}
+
+export async function summarizeTestLog(input: TestLogSummaryInput) {
+  if (!path.isAbsolute(input.path)) throw new Error('Log path must be absolute');
+  const resolved = await realpath(input.path);
+  const info = await stat(resolved);
+  if (!info.isFile()) throw new Error('Log must be a regular file');
+  const truncated = info.size > MAX_LOG_BYTES;
+  const file = await open(resolved, 'r');
+  let bytes: Buffer;
+  try {
+    const start = Math.max(0, info.size - MAX_LOG_BYTES);
+    const len = info.size - start;
+    bytes = Buffer.alloc(len);
+    const read = await file.read(bytes, 0, len, start);
+    bytes = bytes.subarray(0, read.bytesRead);
+  } finally {
+    await file.close();
+  }
+  const logText = bytes.toString('utf8');
+  const lines = logText.split(/\r?\n/);
+  const tail = lines.slice(-80).join('\n');
+  const parseLast = (regex: RegExp): number | null => {
+    const all = [...tail.matchAll(regex)];
+    return all.length ? Number(all[all.length - 1][1]) : null;
+  };
+  let passed = parseLast(/(?:^|\n)#\s*pass\s+(\d+)/gm);
+  let failed = parseLast(/(?:^|\n)#\s*fail\s+(\d+)/gm);
+  let skipped = parseLast(/(?:^|\n)#\s*skipped\s+(\d+)/gm);
+  if (passed === null && failed === null) {
+    passed = parseLast(/(\d+)\s+passed\b/g);
+    failed = parseLast(/(\d+)\s+failed\b/g);
+    skipped = parseLast(/(\d+)\s+skipped\b/g);
+  }
+  const maxDiagnosticLines = input.maxDiagnosticLines ?? 20;
+  if (!Number.isInteger(maxDiagnosticLines) || maxDiagnosticLines < 1 || maxDiagnosticLines > 50) {
+    throw new Error('maxDiagnosticLines must be 1-50');
+  }
+  const allDiagnostics = lines.filter(line =>
+    !/^\s*#\s*(?:pass|fail|skipped|tests)\s+\d+/i.test(line)
+    && /(?:FAIL|ERROR|AssertionError|not ok|error TS\d+)/i.test(line));
+  const diagnostics = allDiagnostics.slice(-maxDiagnosticLines).map(line => line.slice(0, 400));
+  return {
+    success: true, logPath: resolved, logBytes: info.size, scannedTailBytes: bytes.length,
+    logTruncated: truncated, logSha256: truncated ? null : sha256(bytes),
+    exitCode: input.exitCode ?? null, passed, failed, skipped,
+    countsComplete: !truncated && (passed !== null || failed !== null),
+    diagnostics, diagnosticsOmitted: Math.max(0, allDiagnostics.length - diagnostics.length),
+    caveat: 'Counts are parsed from supplied log text; independently verify process exit and full log.',
+  };
+}

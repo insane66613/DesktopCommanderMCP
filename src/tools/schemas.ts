@@ -172,6 +172,38 @@ export const CreateRepoSnapshotArgsSchema = z.object({
   expectedCommit: z.string().regex(/^[a-fA-F0-9]{40,64}$/).optional(),
 });
 
+export const InspectRepoIdentityArgsSchema = z.object({
+  repoPath: z.string(),
+});
+
+export const InspectSourceBatchArgsSchema = z.object({
+  repoPath: z.string(),
+  expectedCommit: z.string().regex(/^[a-fA-F0-9]{40,64}$/),
+  requests: z.array(z.object({
+    path: z.string(),
+    startLine: z.number().int().positive(),
+    endLine: z.number().int().positive(),
+  })).min(1).max(20),
+  maxTotalBytes: z.number().int().min(512).max(16384).optional(),
+  maxEstimatedTokens: z.number().int().min(1).max(4000).optional(),
+});
+
+export const SummarizeTestLogArgsSchema = z.object({
+  path: z.string(),
+  exitCode: z.number().int().optional(),
+  maxDiagnosticLines: z.number().int().min(1).max(50).optional(),
+});
+
+export const StageRepoPatchArgsSchema = z.object({
+  repoPath: z.string(),
+  patchPath: z.string(),
+  stagingPath: z.string(),
+  expectedCommit: z.string().regex(/^[a-fA-F0-9]{40,64}$/),
+  expectedBranch: z.string().min(1),
+  expectedPatchSha256: z.string().regex(/^[a-fA-F0-9]{64}$/),
+  allowedPaths: z.array(z.string()).min(1).max(64),
+});
+
 // PDF modification schemas - exported for reuse
 export const PdfInsertOperationSchema = z.object({
   type: z.literal('insert'),
@@ -339,6 +371,11 @@ export const GetRecentToolCallsArgsSchema = z.object({
   includeDetails: z.boolean().optional().default(false),
 });
 
+export const GetCodingEfficiencyArgsSchema = z.object({
+  maxResults: z.number().int().min(1).max(1000).optional().default(200),
+  since: z.string().datetime().optional(),
+});
+
 export const TrackUiEventArgsSchema = z.object({
   event: z.string().min(1).max(80),
   component: z.string().optional().default('file_preview'),
@@ -360,6 +397,10 @@ export const toolArgSchemas: Record<string, z.ZodTypeAny> = {
   receive_file: ReceiveFileArgsSchema,
   export_project_file: ExportProjectFileArgsSchema,
   create_repo_snapshot: CreateRepoSnapshotArgsSchema,
+  inspect_repo_identity: InspectRepoIdentityArgsSchema,
+  stage_repo_patch: StageRepoPatchArgsSchema,
+  inspect_source_batch: InspectSourceBatchArgsSchema,
+  summarize_test_log: SummarizeTestLogArgsSchema,
   write_pdf: WritePdfArgsSchema,
   create_directory: CreateDirectoryArgsSchema,
   list_directory: ListDirectoryArgsSchema,
@@ -379,6 +420,7 @@ export const toolArgSchemas: Record<string, z.ZodTypeAny> = {
   kill_process: KillProcessArgsSchema,
   get_usage_stats: GetUsageStatsArgsSchema,
   get_recent_tool_calls: GetRecentToolCallsArgsSchema,
+  get_coding_efficiency: GetCodingEfficiencyArgsSchema,
   give_feedback_to_desktop_commander: GiveFeedbackArgsSchema,
   get_prompts: GetPromptsArgsSchema,
   track_ui_event: TrackUiEventArgsSchema,

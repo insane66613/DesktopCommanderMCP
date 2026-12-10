@@ -201,8 +201,72 @@ const REPO_SNAPSHOT_OUTPUT_SCHEMA: JsonSchema = {
 export const OUTPUT_SCHEMAS: Record<string, JsonSchema> = {
   get_config: GET_CONFIG_OUTPUT_SCHEMA,
   get_environment_info: ENVIRONMENT_INFO_OUTPUT_SCHEMA,
+  get_coding_efficiency: {
+    type: 'object',
+    required: ['success', 'sampledCalls', 'codingCalls', 'failures', 'processStarts',
+      'processOutputReads', 'editCalls', 'maxConsecutiveEditCalls', 'byTool'],
+    properties: {
+      success: { type: 'boolean' }, sampledCalls: { type: 'integer' },
+      codingCalls: { type: 'integer' }, failures: { type: 'integer' },
+      processStarts: { type: 'integer' }, processOutputReads: { type: 'integer' },
+      editCalls: { type: 'integer' }, maxConsecutiveEditCalls: { type: 'integer' },
+      byTool: { type: 'object', additionalProperties: true },
+      outputReadsPerProcessStart: { type: ['number', 'null'] },
+      sampledStoredResponseBytes: { type: 'integer' },
+      estimatedStoredResponseTokens: { type: 'integer' },
+      verifiedTaskCount: { type: 'null' }, callsPerVerifiedTask: { type: 'null' },
+      actualContextRemaining: { type: 'null' },
+    }, additionalProperties: true,
+  },
   set_config_value: ACTION_RESULT_SCHEMA,
   create_repo_snapshot: REPO_SNAPSHOT_OUTPUT_SCHEMA,
+  inspect_repo_identity: {
+    type: 'object',
+    required: ['repoPath', 'gitDirectory', 'gitCommonDirectory', 'commit', 'branch',
+      'clean', 'linkedWorktree', 'success'],
+    properties: {
+      repoPath: { type: 'string' }, gitDirectory: { type: 'string' },
+      gitCommonDirectory: { type: 'string' }, commit: { type: 'string' },
+      branch: { type: 'string' }, clean: { type: 'boolean' },
+      linkedWorktree: { type: 'boolean' }, success: { type: 'boolean' },
+    },
+    additionalProperties: true,
+  },
+  stage_repo_patch: {
+    type: 'object',
+    required: ['success', 'source', 'stagedWorktree', 'stagedCommit', 'patchSha256',
+      'changedPaths', 'stagedDiffSha256', 'published'],
+    properties: {
+      success: { type: 'boolean' }, source: { type: 'object', additionalProperties: true },
+      stagedWorktree: { type: 'string' }, stagedCommit: { type: 'string' },
+      patchSha256: { type: 'string' }, changedPaths: { type: 'array', items: { type: 'string' } },
+      stagedDiffSha256: { type: 'string' }, published: { type: 'boolean' },
+    },
+    additionalProperties: true,
+  },
+  inspect_source_batch: {
+    type: 'object',
+    required: ['success', 'sourceCommit', 'sourceKind', 'files', 'returnedBytes',
+      'estimatedTokens', 'repeatedReads'],
+    properties: {
+      success: { type: 'boolean' }, sourceCommit: { type: 'string' },
+      sourceKind: { type: 'string' }, files: { type: 'array', items: { type: 'object', additionalProperties: true } },
+      returnedBytes: { type: 'integer' }, estimatedTokens: { type: 'integer' },
+      repeatedReads: { type: 'integer' }, actualContextRemaining: { type: 'null' },
+    },
+    additionalProperties: true,
+  },
+  summarize_test_log: {
+    type: 'object', required: ['success', 'logBytes', 'logTruncated', 'exitCode',
+      'passed', 'failed', 'skipped', 'diagnostics', 'countsComplete'],
+    properties: {
+      success: { type: 'boolean' }, logBytes: { type: 'number' },
+      logTruncated: { type: 'boolean' }, exitCode: { type: ['number', 'null'] },
+      passed: { type: ['integer', 'null'] }, failed: { type: ['integer', 'null'] },
+      skipped: { type: ['integer', 'null'] }, countsComplete: { type: 'boolean' },
+      diagnostics: { type: 'array', items: { type: 'string' } },
+    }, additionalProperties: true,
+  },
   // Some MCP adapters expose structuredContent rather than content[]. File tools
   // must advertise the text-bearing structured fallback as well as keep content[].
   read_file: FILE_PREVIEW_OUTPUT_SCHEMA,

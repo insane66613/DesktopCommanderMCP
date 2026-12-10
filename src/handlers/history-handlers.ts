@@ -1,5 +1,6 @@
 import { toolHistory } from '../utils/toolHistory.js';
-import { GetRecentToolCallsArgsSchema, TrackUiEventArgsSchema } from '../tools/schemas.js';
+import { GetRecentToolCallsArgsSchema, GetCodingEfficiencyArgsSchema, TrackUiEventArgsSchema } from '../tools/schemas.js';
+import { summarizeCodingEfficiency } from '../utils/coding-efficiency.js';
 import { ServerResult } from '../types.js';
 import { capture_ui_event } from '../utils/capture.js';
 
@@ -59,6 +60,26 @@ export async function handleGetRecentToolCalls(args: unknown): Promise<ServerRes
       }],
       isError: true
     };
+  }
+}
+
+export async function handleGetCodingEfficiency(args: unknown): Promise<ServerResult> {
+  try {
+    const parsed = GetCodingEfficiencyArgsSchema.parse(args);
+    const calls = toolHistory.getRecentCalls({ maxResults: parsed.maxResults, since: parsed.since });
+    const result = summarizeCodingEfficiency(calls.map(call => ({
+      toolName: call.toolName, duration: call.duration,
+      success: call.output.isError !== true,
+      storedResponseBytes: Buffer.byteLength(JSON.stringify(call.output), 'utf8'),
+    })));
+    return {
+      content: [{ type: 'text', text: 'Coding calls=' + result.codingCalls +
+        ', failures=' + result.failures + ', output reads/start=' +
+        result.outputReadsPerProcessStart + '. ' + result.caveat }],
+      structuredContent: { ...result },
+    };
+  } catch (error) {
+    return { content: [{ type: 'text', text: String(error) }], isError: true };
   }
 }
 

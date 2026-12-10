@@ -1,0 +1,203 @@
+import { execFileSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import { lstat, readFile, realpath, stat } from 'node:fs/promises';
+import path from 'node:path';
+
+const PATCH_LIMIT = 1024 * 1024;
+const MAX_FILES = 64;
+const GIT_TIMEOUT_MS = 30000;
+
+export interface RepoIdentity {
+  repoPath: string;
+  gitDirectory: string;
+  gitCommonDirectory: string;
+  commit: string;
+  branch: string;
+  clean: boolean;
+  linkedWorktree: boolean;
+}
+
+export interface StageRepoPatchInput {
+  repoPath: string;
+  patchPath: string;
+  stagingPath: string;
+  expectedCommit: string;
+  expectedBranch: string;
+  expectedPatchSha256: string;
+  allowedPaths: string[];
+}
+
+export interface StageRepoPatchResult {
+  success: true;
+  source: RepoIdentity;
+  stagedWorktree: string;
+  stagedCommit: string;
+  patchSha256: string;
+  changedPaths: string[];
+  stagedDiffSha256: string;
+  published: false;
+}
+
+function git(repo: string, args: string[], maxBuffer = 4 * 1024 * 1024): Buffer {
+  return execFileSync('git', ['-C', repo, ...args], {
+    windowsHide: true, encoding: 'buffer', timeout: GIT_TIMEOUT_MS,
+    maxBuffer, stdio: ['ignore', 'pipe', 'pipe'],
+  }) as Buffer;
+}
+
+function applyVerifiedPatch(repo: string, patch: Buffer, checkOnly: boolean): void {
+  execFileSync('git', ['-C', repo, 'apply', ...(checkOnly ? ['--check'] : []), '--index', '-'], {
+    input: patch, windowsHide: true, encoding: 'buffer', timeout: GIT_TIMEOUT_MS,
+    maxBuffer: 2 * 1024 * 1024, stdio: ['pipe', 'pipe', 'pipe'],
+  });
+}
+
+function gitText(repo: string, args: string[]): string {
+  return git(repo, args).toString('utf8').trim();
+}
+
+function sha256(bytes: Buffer): string {
+  return createHash('sha256').update(bytes).digest('hex');
+}
+
+function containedIn(parent: string, child: string): boolean {
+  const relative = path.relative(parent, child);
+  return relative === '' || (relative !== '..' && !relative.startsWith('..' + path.sep)
+    && !path.isAbsolute(relative));
+}
+
+function canonical(value: string): string {
+  return process.platform === 'win32' ? value.toLowerCase() : value;
+}
+
+export function isSafeRepoSourcePath(value: string): boolean {
+  if (!value || value.includes('\\') || value.startsWith('/') || value.endsWith('/')
+    || /[<>:"|?*\x00-\x1f]/.test(value)) return false;
+  return value.split('/').every(part => part !== '' && part !== '.' && part !== '..'
+    && !/^(CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(?:\.|$)/i.test(part)
+    && !/^(?:\.env(?:\.|$)|id_rsa$|id_ed25519$|credentials\.json$|secrets\.json$)/i.test(part)
+    && !/\.(?:pem|p12|pfx|key|kdbx)$/i.test(part));
+}
+
+export async function inspectRepoIdentity(repoPath: string): Promise<RepoIdentity> {
+  if (!path.isAbsolute(repoPath)) throw new Error('repoPath must be absolute');
+  const root = await realpath(repoPath);
+  if (!(await stat(root)).isDirectory()) throw new Error('repoPath is not a directory');
+  const declaredRoot = gitText(root, ['rev-parse', '--show-toplevel']);
+  if (canonical(path.resolve(declaredRoot)) !== canonical(root)) {
+    throw new Error('repoPath must be the exact Git worktree root');
+  }
+  const gitDirectory = path.resolve(root, gitText(root, ['rev-parse', '--git-dir']));
+  const gitCommonDirectory = path.resolve(root, gitText(root, ['rev-parse', '--git-common-dir']));
+  const commit = gitText(root, ['rev-parse', '--verify', 'HEAD^{commit}']);
+  const branchName = gitText(root, ['rev-parse', '--abbrev-ref', 'HEAD']);
+  const branch = branchName === 'HEAD' ? 'DETACHED' : branchName;
+  const clean = git(root, ['status', '--porcelain=v1', '--untracked-files=all']).length === 0;
+  return { repoPath: root, gitDirectory, gitCommonDirectory, commit, branch,
+    clean, linkedWorktree: canonical(gitDirectory) !== canonical(gitCommonDirectory) };
+}
+
+function allowedPatchPaths(bytes: Buffer, allowedPaths: string[]): string[] {
+  if (allowedPaths.length === 0 || allowedPaths.length > MAX_FILES
+    || new Set(allowedPaths.map(p => p.toLowerCase())).size !== allowedPaths.length
+    || allowedPaths.some(p => !isSafeRepoSourcePath(p))) {
+    throw new Error('Provide 1-64 unique, safe, explicitly allowed source paths');
+  }
+  const patch = bytes.toString('utf8');
+  if (Buffer.compare(Buffer.from(patch, 'utf8'), bytes) !== 0 || patch.includes('\0')) {
+    throw new Error('Patch must be UTF-8 text');
+  }
+  if (/^(?:new file mode|deleted file mode|rename (?:from|to)|copy (?:from|to)|GIT binary patch|Binary files )/m.test(patch)) {
+    throw new Error('Only regular-file modifications are supported; no adds, deletions, renames or binary data');
+  }
+  if (/^(?:---|\+\+\+) \/dev\/null$/m.test(patch)) {
+    throw new Error('File additions and deletions are not supported');
+  }
+  const found = new Set<string>();
+  const headers = patch.split(/\r?\n/).filter(line => line.startsWith('diff --git '));
+  if (headers.length === 0 || headers.length > MAX_FILES) throw new Error('Patch must contain 1-64 file diff headers');
+  for (const header of headers) {
+    const m = /^diff --git a\/([^\t\r\n"]+) b\/([^\t\r\n"]+)$/.exec(header);
+    if (!m || m[1] !== m[2] || !isSafeRepoSourcePath(m[1])) {
+      throw new Error('Only safe, unchanged file paths are allowed in diff headers');
+    }
+    if (found.has(m[1])) throw new Error('Duplicate patch path rejected');
+    found.add(m[1]);
+  }
+  const expected = [...allowedPaths].sort();
+  const actual = [...found].sort();
+  if (expected.length !== actual.length || expected.some((name, i) => name !== actual[i])) {
+    throw new Error('Patch paths differ from the explicit allowedPaths list');
+  }
+  return actual;
+}
+
+export async function stageRepoPatch(input: StageRepoPatchInput): Promise<StageRepoPatchResult> {
+  if (!/^[a-fA-F0-9]{40,64}$/.test(input.expectedCommit)
+    || !/^[a-fA-F0-9]{64}$/.test(input.expectedPatchSha256)) {
+    throw new Error('Exact base commit and patch SHA-256 are required');
+  }
+  const source = await inspectRepoIdentity(input.repoPath);
+  if (!source.clean) throw new Error('Source worktree is dirty; staging refused');
+  if (source.commit.toLowerCase() !== input.expectedCommit.toLowerCase()) {
+    throw new Error('Source commit mismatch; staging refused');
+  }
+  if (source.branch !== input.expectedBranch) throw new Error('Source branch mismatch; staging refused');
+  if (!path.isAbsolute(input.patchPath) || !path.isAbsolute(input.stagingPath)) {
+    throw new Error('patchPath and stagingPath must be absolute');
+  }
+  const patchPath = await realpath(input.patchPath);
+  const patchStat = await lstat(patchPath);
+  if (!patchStat.isFile() || patchStat.size === 0 || patchStat.size > PATCH_LIMIT) {
+    throw new Error('Patch must be a regular file of 1 byte to 1 MiB');
+  }
+  const patch = await readFile(patchPath);
+  if (sha256(patch) !== input.expectedPatchSha256.toLowerCase()) {
+    throw new Error('Patch SHA-256 mismatch');
+  }
+  const changedPaths = allowedPatchPaths(patch, input.allowedPaths);
+  for (const name of changedPaths) {
+    const entry = gitText(source.repoPath, ['ls-tree', source.commit, '--', name]);
+    if (!/^(100644|100755) blob [a-f0-9]+	/.test(entry)) {
+      throw new Error('Requested patch path is not a committed regular file: ' + name);
+    }
+  }
+  const stagePath = path.resolve(input.stagingPath);
+  const parent = await realpath(path.dirname(stagePath));
+  const actualStage = path.join(parent, path.basename(stagePath));
+  if (canonical(actualStage) !== canonical(stagePath)) {
+    throw new Error('Staging parent contains an unexpected redirect');
+  }
+  if (containedIn(canonical(source.repoPath), canonical(actualStage))
+    || containedIn(canonical(source.gitCommonDirectory), canonical(actualStage))
+    || containedIn(canonical(actualStage), canonical(source.repoPath))) {
+    throw new Error('Staging target overlaps source repository or Git metadata');
+  }
+  try {
+    await lstat(actualStage);
+    throw new Error('Staging target already exists; refusing overwrite');
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+  }
+  // Validate patch against the pristine source before touching Git worktree metadata.
+  applyVerifiedPatch(source.repoPath, patch, true);
+  const justBefore = await inspectRepoIdentity(source.repoPath);
+  if (justBefore.commit !== source.commit || justBefore.branch !== source.branch || !justBefore.clean
+    || justBefore.gitCommonDirectory !== source.gitCommonDirectory) {
+    throw new Error('Repository identity changed during preflight');
+  }
+  // Stage into a new detached worktree only; never modify or merge the source checkout.
+  git(source.repoPath, ['worktree', 'add', '--detach', '--', actualStage, source.commit]);
+  applyVerifiedPatch(actualStage, patch, true);
+  applyVerifiedPatch(actualStage, patch, false);
+  git(actualStage, ['diff', '--cached', '--check']);
+  const stagedPaths = git(actualStage, ['diff', '--cached', '--name-only', '-z'])
+    .toString('utf8').split('\0').filter(Boolean).sort();
+  if (stagedPaths.length !== changedPaths.length
+    || stagedPaths.some((name, i) => name !== changedPaths[i])) {
+    throw new Error('Staged path set mismatch: isolated worktree retained for inspection');
+  }
+  return { success: true, source, stagedWorktree: actualStage, stagedCommit: source.commit,
+    patchSha256: sha256(patch), changedPaths,
+    stagedDiffSha256: sha256(git(actualStage, ['diff', '--cached', '--binary'])), published: false };
+}

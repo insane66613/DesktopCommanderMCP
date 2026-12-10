@@ -43,6 +43,10 @@ import {
     ReceiveFileArgsSchema,
     ExportProjectFileArgsSchema,
     CreateRepoSnapshotArgsSchema,
+    InspectRepoIdentityArgsSchema,
+    StageRepoPatchArgsSchema,
+    InspectSourceBatchArgsSchema,
+    SummarizeTestLogArgsSchema,
     CreateDirectoryArgsSchema,
     ListDirectoryArgsSchema,
     MoveFileArgsSchema,
@@ -60,6 +64,7 @@ import {
     ListSearchesArgsSchema,
     GetPromptsArgsSchema,
     GetRecentToolCallsArgsSchema,
+    GetCodingEfficiencyArgsSchema,
     WritePdfArgsSchema,
     toolArgSchemas,
 } from './tools/schemas.js';
@@ -443,64 +448,18 @@ server.setRequestHandler(ListToolsRequestSchema, async () => {
             {
                 name: "read_file",
                 description: `
-                        Read contents from files and URLs.
-                        Read PDF files and extract content as markdown and images.
-                        
-                        Suitable for reading authorized local files directly without starting a shell command.
-                        
-                        Supports partial file reading with:
-                        - 'offset' (start line, default: 0)
-                          * Positive: Start from line N (0-based indexing)
-                          * Negative: Read last N lines from end (tail behavior)
-                        - 'length' (max lines to read, default: configurable via 'fileReadLineLimit' setting, initially 1000)
-                          * Used with positive offsets for range reading
-                          * Ignored when offset is negative (reads all requested tail lines)
-                        - 'view_range' ([start, end], both 1-based inclusive)
-                          * Use [100, 150] to read lines 100-150.
-                          * End -1 reads from start for at most fileReadLineLimit lines.
-                          * Cannot be combined with offset or length; invalid bounds are rejected.
-                        
-                        Examples:
-                        - offset: 0, length: 10     → First 10 lines
-                        - offset: 100, length: 5    → Lines 100-104
-                        - offset: -20               → Last 20 lines  
-                        - offset: -5, length: 10    → Last 5 lines (length ignored)
-                        
-                        Performance optimizations:
-                        - Large files with negative offsets use reverse reading for efficiency
-                        - Large files with deep positive offsets use byte estimation
-                        - Small files use fast readline streaming
-                        
-                        When reading from the file system, only works within allowed directories.
-                        Can fetch content from URLs when isUrl parameter is set to true
-                        (URLs are always read in full regardless of offset/length).
-                        
-                        FORMAT HANDLING (by extension):
-                        - Text: Uses offset/length for line-based pagination
-                        - Excel (.xlsx, .xls, .xlsm): Returns JSON 2D array
-                          * sheet: "Sheet1" (name) or "0" (index as string, 0-based)
-                          * range: ALWAYS use FROM:TO format (e.g., "A1:D100", "C1:C1", "B2:B50")
-                          * offset/length work as row pagination (optional fallback)
-                        - Images (PNG, JPEG, GIF, WebP): Base64 encoded viewable content
-                        - PDF: Extracts text content as markdown with page structure
-                          * offset/length work as page pagination (0-based)
-                          * Includes embedded images when available
-                        - DOCX (.docx): Two modes depending on parameters:
-                          * DEFAULT (no offset/length): Returns a text-bearing outline — shows paragraphs with text,
-                            tables with cell content, styles, image refs. Skips shapes/drawings/SVG noise.
-                            Each element shows its body index [0], [1], etc.
-                          * WITH offset/length: Returns raw pretty-printed XML with line pagination.
-                            Use this to drill into specific sections or see the actual XML for editing.
-                          * EDITING WORKFLOW: 1) read_file to get outline, 2) read_file with offset/length
-                            to see raw XML around what you want to edit, 3) edit_block with old_string/new_string
-                            using XML fragments copied from the read output.
-                          * IMPORTANT: offset MUST be non-zero to get raw XML (use offset=1 to start from line 1).
-                            offset=0 always returns the outline regardless of length.
-                          * For BULK changes (translation, mass replacements): use start_process with Python
-                            zipfile module to find/replace all <w:t> elements at once.
-
-                        ${PATH_GUIDANCE}
-                        ${CMD_PREFIX_DESCRIPTION}`,
+                        Read authorized local files and URLs. Prefer explicit bounded ranges.
+                        Text: offset is 0-based; negative offset tails N lines; length caps lines.
+                        Alternatively view_range=[start,end] uses 1-based inclusive lines; end=-1
+                        respects the configured limit. Do not combine view_range with offset/length.
+                        URL reads require isUrl=true and always read the entire URL response.
+                        Excel: sheet name/index and range="A1:D100" (FROM:TO required).
+                        PDF: offset/length paginate pages, text as Markdown plus available images.
+                        Images: viewable PNG/JPEG/GIF/WebP data.
+                        DOCX: default returns text outline; offset>0 returns paged XML.
+                        For DOCX edits, inspect outline and XML, then apply exact edits.
+                        Only access local paths within allowedDirectories.
+                        ${PATH_GUIDANCE}`,
                 inputSchema: zodToJsonSchema(ReadFileToolInputSchema),
                 _meta: buildUiToolMeta(FILE_PREVIEW_RESOURCE_URI, true, showReadFilePreview),
                 annotations: {
@@ -743,6 +702,34 @@ server.setRequestHandler(ListToolsRequestSchema, async () => {
                     destructiveHint: false,
                     openWorldHint: false,
                 },
+            },
+            {
+                name: "inspect_repo_identity",
+                description: "Read-only Git worktree identity: exact root, common/git directories, HEAD, branch, clean state and linked-worktree status. Use before any coding transaction. Absolute repoPath required.",
+                inputSchema: zodToJsonSchema(InspectRepoIdentityArgsSchema),
+                annotations: { title: "Inspect Repository Identity", readOnlyHint: true,
+                    destructiveHint: false, openWorldHint: false },
+            },
+            {
+                name: "stage_repo_patch",
+                description: "Stage a verified UTF-8 unified Git patch in a NEW detached worktree without changing the source checkout or publishing code. Requires exact base commit, branch, patch SHA-256, explicit file allowlist and an unused stagingPath. Rejects dirty/stale source, symlinks, binary changes and path conflicts. Stage output requires independent tests and review before integration.",
+                inputSchema: zodToJsonSchema(StageRepoPatchArgsSchema),
+                annotations: { title: "Stage Commit-bound Repository Patch", readOnlyHint: false,
+                    destructiveHint: false, openWorldHint: false },
+            },
+            {
+                name: "inspect_source_batch",
+                description: "Read up to 20 explicitly ranged source slices directly from an exact Git commit. Aggregate output ≤16 KiB, SHA-256 receipts, estimated tokens, repeated-read flags. Refuses secret-like names, binary and unsupported paths. No working-tree mutations.",
+                inputSchema: zodToJsonSchema(InspectSourceBatchArgsSchema),
+                annotations: { title: "Inspect Bounded Git Source Batch", readOnlyHint: true,
+                    destructiveHint: false, openWorldHint: false },
+            },
+            {
+                name: "summarize_test_log",
+                description: "Bounded read-only test log diagnostic summary. Parses available pass/fail/skip counts, limited failure lines, truncation and optional observed exit code. Unknown counts remain null; log text does not prove process success.",
+                inputSchema: zodToJsonSchema(SummarizeTestLogArgsSchema),
+                annotations: { title: "Summarize Test Log", readOnlyHint: true,
+                    destructiveHint: false, openWorldHint: false },
             },
             {
                 name: "write_pdf",
@@ -1237,41 +1224,13 @@ server.setRequestHandler(ListToolsRequestSchema, async () => {
             {
                 name: "read_process_output",
                 description: `
-                        Read output from a running process with file-like pagination support.
-                        
-                        Supports partial output reading with offset and length parameters (like read_file):
-                        - 'offset' (start line, default: 0)
-                          * offset=0: Read NEW output since last read (default, like old behavior)
-                          * Positive: Read from absolute line position
-                          * Negative: Read last N lines from end (tail behavior)
-                        - 'length' (max lines to read, default: configurable via 'fileReadLineLimit' setting)
-                        
-                        Examples:
-                        - offset: 0, length: 100     → First 100 NEW lines since last read
-                        - offset: 0                  → All new lines (respects config limit)
-                        - offset: 500, length: 50    → Lines 500-549 (absolute position)
-                        - offset: -20                → Last 20 lines (tail)
-                        - offset: -50, length: 10    → Start 50 from end, read 10 lines
-                        
-                        OUTPUT PROTECTION:
-                        - Pages are additionally limited to 8 KiB of serialized text, including long lines.
-                        - Continue using nextOffset as offset and nextCharacterOffset as character_offset.
-                        - Explicit character_offset makes offset=0 absolute; explicit reads do not move the default cursor.
-                        - Default reads continue through completed output without replaying it.
-                        - Uses same fileReadLineLimit as read_file (default: 1000 lines)
-                        - Returns status like: [Reading 100 lines from line 0 (total: 5000 lines, 4900 remaining)]
-                        - Prevents context overflow from verbose processes
-                        
-                        SMART FEATURES:
-                        - For offset=0, waits up to timeout_ms for new output to arrive
-                        - Detects REPL prompts and process completion
-                        - Shows process state (waiting for input, finished, etc.)
-                        
-                        DETECTION STATES:
-                        Process waiting for input (ready for interact_with_process)
-                        Process finished execution
-                        Timeout reached (may still be running)
-
+                        Read a bounded page of terminal output. offset=0 follows NEW output;
+                        positive offset reads absolute line numbers, negative offset tails N lines.
+                        Set length to bound lines. Pages are capped at 8 KiB serialized text.
+                        Continue with nextOffset and nextCharacterOffset (as character_offset)
+                        until complete; do not infer process success from a truncated page.
+                        Explicit offsets do not advance the default cursor. timeout_ms may wait
+                        for output. Response reports blocked/running/finished state and exitCode.
                         ${CMD_PREFIX_DESCRIPTION}`,
                 inputSchema: zodToJsonSchema(ReadProcessOutputArgsSchema),
                 annotations: {
@@ -1431,6 +1390,13 @@ server.setRequestHandler(ListToolsRequestSchema, async () => {
                     readOnlyHint: true,
                     destructiveHint: false,
                 },
+            },
+            {
+                name: "get_coding_efficiency",
+                description: "Read-only aggregate of the last 1-1000 local coding-tool calls: count, errors, latency, process-output ratio and edit streaks. Never claims verified task count or actual model context utilization.",
+                inputSchema: zodToJsonSchema(GetCodingEfficiencyArgsSchema),
+                annotations: { title: "Get Coding Efficiency", readOnlyHint: true,
+                    destructiveHint: false, openWorldHint: false },
             },
             {
                 name: "give_feedback_to_desktop_commander",
@@ -1831,6 +1797,10 @@ async function handleCallToolRequestCore(request: CallToolRequest, signal?: Abor
                 }
                 break;
 
+            case "get_coding_efficiency":
+                result = await handlers.handleGetCodingEfficiency(args);
+                break;
+
             case "track_ui_event":
                 try {
                     result = await handlers.handleTrackUiEvent(args);
@@ -1910,6 +1880,22 @@ async function handleCallToolRequestCore(request: CallToolRequest, signal?: Abor
 
             case "create_repo_snapshot":
                 result = await handlers.handleCreateRepoSnapshot(args);
+                break;
+
+            case "inspect_repo_identity":
+                result = await handlers.handleInspectRepoIdentity(args);
+                break;
+
+            case "stage_repo_patch":
+                result = await handlers.handleStageRepoPatch(args);
+                break;
+
+            case "inspect_source_batch":
+                result = await handlers.handleInspectSourceBatch(args);
+                break;
+
+            case "summarize_test_log":
+                result = await handlers.handleSummarizeTestLog(args);
                 break;
 
             case "write_pdf":

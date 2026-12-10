@@ -33,6 +33,10 @@ import {
     ReceiveFileArgsSchema,
     ExportProjectFileArgsSchema,
     CreateRepoSnapshotArgsSchema,
+    InspectRepoIdentityArgsSchema,
+    StageRepoPatchArgsSchema,
+    InspectSourceBatchArgsSchema,
+    SummarizeTestLogArgsSchema,
     CreateDirectoryArgsSchema,
     ListDirectoryArgsSchema,
     MoveFileArgsSchema,
@@ -45,6 +49,8 @@ import { createHash } from 'crypto';
 import { writeFile as writeBinaryFile } from 'node:fs/promises';
 import { downloadReceivedFile } from '../utils/receive-download.js';
 import { createRepoSnapshot } from '../utils/repo-snapshot.js';
+import { inspectRepoIdentity, stageRepoPatch } from '../utils/repo-coding-transaction.js';
+import { inspectSourceBatch, summarizeTestLog } from '../utils/coding-inspection.js';
 import { retainNativeSnapshot } from '../utils/native-snapshot-resource.js';
 import { resolvePreviewFileType } from '../ui/file-preview/shared/preview-file-types.js';
 
@@ -418,6 +424,99 @@ export async function handleWriteFile(args: unknown): Promise<ServerResult> {
     } catch (error) {
         const errorMessage = error instanceof Error ? error.message : String(error);
         return createErrorResponse(errorMessage);
+    }
+}
+
+export async function handleInspectSourceBatch(args: unknown): Promise<ServerResult> {
+    try {
+        const parsed = InspectSourceBatchArgsSchema.parse(args);
+        const repoPath = await validatePath(parsed.repoPath);
+        const config = await configManager.getConfig();
+        for (const request of parsed.requests) {
+            const decision = evaluateSensitiveProjectFileAccess({
+                basename: path.posix.basename(request.path),
+                policy: typeof config.sensitiveProjectFilePolicy === 'string'
+                    ? config.sensitiveProjectFilePolicy : DEFAULT_SENSITIVE_PROJECT_FILE_POLICY,
+                explicitOverride: false,
+                extraPatterns: Array.isArray(config.sensitiveProjectFileExtraPatterns)
+                    ? config.sensitiveProjectFileExtraPatterns.filter(
+                        (value): value is string => typeof value === 'string') : [],
+                allowedPatterns: Array.isArray(config.sensitiveProjectFileAllowedPatterns)
+                    ? config.sensitiveProjectFileAllowedPatterns.filter(
+                        (value): value is string => typeof value === 'string')
+                    : [...DEFAULT_SENSITIVE_PROJECT_FILE_ALLOWED_PATTERNS],
+            });
+            if (!decision.allowed) {
+                throw new Error('Sensitive source path rejected by DeskCommand export policy');
+            }
+        }
+        const result = await inspectSourceBatch({ ...parsed, repoPath });
+        const response: ServerResult = {
+            content: [{ type: 'text', text: 'Verified source slices: ' +
+                result.files.map(file => '[' + file.path + ':' + file.startLine +
+                    '-' + file.endLine + ']\n' + file.content).join('\n') }],
+            structuredContent: { ...result },
+        };
+        if (serializedBytes(response) > MAX_TOOL_RESPONSE_BYTES) {
+            return createErrorResponse('Requested batch exceeds the full MCP response budget; reduce maxTotalBytes or requested ranges');
+        }
+        return response;
+    } catch (error) {
+        return createErrorResponse(error instanceof Error ? error.message : String(error));
+    }
+}
+
+export async function handleSummarizeTestLog(args: unknown): Promise<ServerResult> {
+    try {
+        const parsed = SummarizeTestLogArgsSchema.parse(args);
+        const logPath = await validatePath(parsed.path);
+        const result = await summarizeTestLog({ ...parsed, path: logPath });
+        return {
+            content: [{ type: 'text', text: 'Test log summary: exit=' + result.exitCode +
+                ', passed=' + result.passed + ', failed=' + result.failed +
+                ', skipped=' + result.skipped + ', complete=' + result.countsComplete +
+                '\n' + result.diagnostics.join('\n') }],
+            structuredContent: { ...result },
+        };
+    } catch (error) {
+        return createErrorResponse(error instanceof Error ? error.message : String(error));
+    }
+}
+
+export async function handleInspectRepoIdentity(args: unknown): Promise<ServerResult> {
+    try {
+        const parsed = InspectRepoIdentityArgsSchema.parse(args);
+        const root = await validatePath(parsed.repoPath);
+        const result = await inspectRepoIdentity(root);
+        return {
+            content: [{ type: 'text', text: 'Repository identity: ' + result.commit +
+                ' (' + result.branch + '), clean=' + result.clean +
+                ', linkedWorktree=' + result.linkedWorktree }],
+            structuredContent: { ...result, success: true },
+        };
+    } catch (error) {
+        return createErrorResponse(error instanceof Error ? error.message : String(error));
+    }
+}
+
+export async function handleStageRepoPatch(args: unknown): Promise<ServerResult> {
+    try {
+        const parsed = StageRepoPatchArgsSchema.parse(args);
+        const repoPath = await validatePath(parsed.repoPath);
+        const patchPath = await validatePath(parsed.patchPath);
+        // The target is intentionally required not to exist. Authorize its existing parent.
+        if (!path.isAbsolute(parsed.stagingPath)) {
+            return createErrorResponse('stagingPath must be absolute');
+        }
+        await validatePath(path.dirname(parsed.stagingPath));
+        const result = await stageRepoPatch({ ...parsed, repoPath, patchPath });
+        return {
+            content: [{ type: 'text', text: 'Patch staged in isolated detached worktree ' +
+                result.stagedWorktree + '; source remains unchanged; publication NOT performed.' }],
+            structuredContent: { ...result },
+        };
+    } catch (error) {
+        return createErrorResponse(error instanceof Error ? error.message : String(error));
     }
 }
 
