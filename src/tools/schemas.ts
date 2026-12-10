@@ -180,12 +180,23 @@ export const InspectRepoIdentityArgsSchema = z.object({
 export const InspectSourceBatchArgsSchema = z.object({
   repoPath: z.string(),
   expectedCommit: z.string().regex(/^[a-fA-F0-9]{40,64}$/),
-  requests: z.array(z.object({
-    path: z.string(),
-    startLine: z.number().int().positive(),
-    endLine: z.number().int().positive(),
-    knownSelectedSha256: z.string().regex(/^[a-fA-F0-9]{64}$/).optional(),
-  })).min(1).max(20),
+  requests: z.array(z.union([
+    z.object({
+      kind: z.literal('range').optional(),
+      path: z.string(),
+      startLine: z.number().int().positive(),
+      endLine: z.number().int().positive(),
+      knownSelectedSha256: z.string().regex(/^[a-fA-F0-9]{64}$/).optional(),
+    }),
+    z.object({
+      kind: z.literal('symbol'),
+      path: z.string(),
+      symbol: z.string().regex(/^[A-Za-z_$][A-Za-z0-9_$]{0,127}$/),
+      followingLines: z.number().int().min(0).max(499),
+      knownSelectedSha256: z.string().regex(/^[a-fA-F0-9]{64}$/).optional(),
+    }),
+  ])).min(1).max(20),
+  sourceEncoding: z.enum(['normalized', 'exact_utf8']).optional(),
   responseMode: z.enum(['full', 'compact']).optional(),
   maxTotalBytes: z.number().int().min(512).max(16384).optional(),
   maxEstimatedTokens: z.number().int().min(1).max(4000).optional(),

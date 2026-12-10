@@ -49,12 +49,9 @@ export class ImmutableGitBlobCache {
 }
 const immutableBlobCache = new ImmutableGitBlobCache();
 export function getImmutableBlobCacheMetrics() { return immutableBlobCache.metrics(); }
-export interface SourceSliceRequest {
-  path: string;
-  startLine: number;
-  endLine: number;
-  knownSelectedSha256?: string;
-}
+type SourceRange = { kind?: 'range'; startLine: number; endLine: number };
+type SourceSymbol = { kind: 'symbol'; symbol: string; followingLines: number };
+export type SourceSliceRequest = { path: string; knownSelectedSha256?: string } & (SourceRange | SourceSymbol);
 
 export interface InspectSourceBatchInput {
   repoPath: string;
@@ -63,6 +60,7 @@ export interface InspectSourceBatchInput {
   maxTotalBytes?: number;
   maxEstimatedTokens?: number;
   responseMode?: 'full' | 'compact';
+  sourceEncoding?: 'normalized' | 'exact_utf8';
 }
 
 function git(repo: string, args: string[], maxBuffer = MAX_FILE_BYTES + 1024): Buffer {
@@ -81,6 +79,10 @@ export async function inspectSourceBatch(input: InspectSourceBatchInput) {
   if (!Array.isArray(input.requests) || input.requests.length < 1 || input.requests.length > 20) {
     throw new Error('Provide 1-20 bounded source slices');
   }
+  if (input.sourceEncoding !== undefined && input.sourceEncoding !== 'normalized' && input.sourceEncoding !== 'exact_utf8') {
+    throw new Error('Invalid sourceEncoding');
+  }
+  const exactEncoding = input.sourceEncoding === 'exact_utf8';
   const maxTotalBytes = input.maxTotalBytes ?? MAX_BATCH_BYTES;
   if (!Number.isInteger(maxTotalBytes) || maxTotalBytes < 512 || maxTotalBytes > MAX_BATCH_BYTES) {
     throw new Error('maxTotalBytes must be 512-16384 bytes');
@@ -97,7 +99,13 @@ export async function inspectSourceBatch(input: InspectSourceBatchInput) {
   const requests = input.requests;
   for (const req of requests) {
     if (!req || !isSafeRepoSourcePath(req.path)) throw new Error('Unsafe source path');
-    if (!Number.isSafeInteger(req.startLine) || !Number.isSafeInteger(req.endLine)
+    if (req.kind === 'symbol') {
+      if (typeof req.symbol !== 'string' || !/^[A-Za-z_$][A-Za-z0-9_$]{0,127}$/.test(req.symbol))
+        throw new Error('Invalid declaration symbol');
+      if (!Number.isSafeInteger(req.followingLines) || req.followingLines < 0 || req.followingLines > 499)
+        throw new Error('followingLines must be 0-499');
+    } else if ((req.kind !== undefined && req.kind !== 'range') ||
+      !Number.isSafeInteger(req.startLine) || !Number.isSafeInteger(req.endLine)
       || req.startLine < 1 || req.endLine < req.startLine || req.endLine - req.startLine + 1 > 500)
       throw new Error('Each slice must request 1-500 lines with 1-based positive bounds');
     if (req.knownSelectedSha256 !== undefined && !/^[a-fA-F0-9]{64}$/.test(req.knownSelectedSha256))
@@ -159,18 +167,52 @@ export async function inspectSourceBatch(input: InspectSourceBatchInput) {
     path: string; startLine: number; endLine: number; totalLines: number;
     blobSha256: string; selectedSha256: string; content: string;
     returnedBytes: number; estimatedTokens: number; repeatedRead: boolean; contentOmitted: boolean;
+    contentEncoding?: 'exact_utf8'; byteStart?: number; byteEndExclusive?: number; sourceSymbol?: string;
   }> = [];
+  // Offsets are computed from original Git bytes, never from a normalized
+  // string. Cache only within the request; no caller output is persisted.
+  const byteOffsets = new Map<string, number[]>();
   let totalBytes = 0;
   let repeatedReads = 0;
   let omittedBytes = 0;
   for (const req of requests) {
     const objectId = entries.get(req.path)!;
     const { blob, lines } = blobCache.get(objectId)!;
-    if (req.endLine > lines.length) {
+    let startLine: number, endLine: number;
+    if (req.kind === 'symbol') {
+      // Lexical declaration locator, not a semantic AST or exhaustive search.
+      // Restrict it to an explicit already-authorized committed file.
+      const matches: number[] = [];
+      for (let i = 0; i < lines.length; i++) {
+        const declaration = /^\s*(?:export\s+)?(?:default\s+)?(?:async\s+)?function\s+([A-Za-z_$][A-Za-z0-9_$]*)\s*\(/.exec(lines[i]);
+        if (declaration?.[1] === req.symbol) matches.push(i + 1);
+      }
+      if (matches.length !== 1) throw new Error('Expected a unique declaration for symbol: ' + req.symbol);
+      startLine = matches[0];
+      endLine = startLine + req.followingLines;
+    } else {
+      startLine = req.startLine; endLine = req.endLine;
+    }
+    if (endLine > lines.length) {
       throw new Error('Requested range exceeds committed file line count');
     }
-    const content = lines.slice(req.startLine - 1, req.endLine).join('\n');
-    const bytes = Buffer.from(content, 'utf8');
+    let byteStart: number | undefined, byteEndExclusive: number | undefined;
+    let bytes: Buffer;
+    if (exactEncoding) {
+      let offsets = byteOffsets.get(objectId);
+      if (!offsets) {
+        offsets = [0];
+        for (let pos = blob.indexOf(10); pos >= 0; pos = blob.indexOf(10, pos + 1)) offsets.push(pos + 1);
+        if (offsets.at(-1) !== blob.length) offsets.push(blob.length);
+        byteOffsets.set(objectId, offsets);
+      }
+      byteStart = offsets[startLine - 1];
+      byteEndExclusive = offsets[endLine];
+      bytes = blob.subarray(byteStart, byteEndExclusive);
+    } else {
+      bytes = Buffer.from(lines.slice(startLine - 1, endLine).join('\n'), 'utf8');
+    }
+    const content = bytes.toString('utf8');
     const selectedSha256 = sha256(bytes);
     const contentOmitted = req.knownSelectedSha256?.toLowerCase() === selectedSha256;
     if (contentOmitted) omittedBytes += bytes.length;
@@ -182,7 +224,7 @@ export async function inspectSourceBatch(input: InspectSourceBatchInput) {
       throw new Error('Estimated source tokens exceed explicit budget; reduce ranges');
     }
     const signature = sha256(Buffer.from(identity.gitCommonDirectory + '\n' +
-      identity.commit + '\n' + objectId + '\n' + req.startLine + ':' + req.endLine));
+      identity.commit + '\n' + objectId + '\n' + startLine + ':' + endLine + (exactEncoding ? ':exact_utf8' : '')));
     const repeatedRead = recentReads.has(signature);
     if (repeatedRead) repeatedReads++;
     recentReads.delete(signature);
@@ -193,13 +235,20 @@ export async function inspectSourceBatch(input: InspectSourceBatchInput) {
       recentReads.delete(first);
     }
     files.push({
-      path: req.path, startLine: req.startLine, endLine: Math.min(req.endLine, lines.length),
+      path: req.path, startLine, endLine,
+      ...(exactEncoding ? { contentEncoding: 'exact_utf8' as const, byteStart, byteEndExclusive } : {}),
+      ...(req.kind === 'symbol' ? { sourceSymbol: req.symbol } : {}),
       totalLines: lines.length, blobSha256: sha256(blob), selectedSha256,
       content: contentOmitted ? '' : content, returnedBytes: contentOmitted ? 0 : bytes.length,
       estimatedTokens: contentOmitted ? 0 : Math.ceil(bytes.length / 4),
       repeatedRead, contentOmitted,
     });
   }
+  // The optional evidence/discovery mode rejects a changed HEAD instead of
+  // silently returning a stale graph coordinate. Legacy path remains unchanged.
+  if ((exactEncoding || requests.some(req => req.kind === 'symbol')) &&
+      git(identity.repoPath, ['rev-parse', 'HEAD']).toString('utf8').trim().toLowerCase() !== identity.commit.toLowerCase())
+    throw new Error('Source commit changed during inspection');
   return {
     success: true, sourceCommit: identity.commit, sourceKind: 'committed_git_objects',
     estimatedTokensMethod: 'UTF-8 bytes divided by four; NOT an actual model tokenizer',
