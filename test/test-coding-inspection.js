@@ -28,6 +28,18 @@ try {
   const two = await inspectSourceBatch(input);
   assert.equal(two.files[0].repeatedRead, true);
   assert.equal(two.repeatedReads, 1);
+  const omitted = await inspectSourceBatch({ ...input, requests: [
+    { ...input.requests[0], knownSelectedSha256: one.files[0].selectedSha256 }
+  ] });
+  assert.equal(omitted.files[0].contentOmitted, true);
+  assert.equal(omitted.files[0].content, '');
+  assert.equal(omitted.returnedBytes, 0);
+  assert.equal(omitted.omittedBytes, Buffer.byteLength('first\nsecond'));
+  const mismatch = await inspectSourceBatch({ ...input, requests: [
+    { ...input.requests[0], knownSelectedSha256: '0'.repeat(64) }
+  ] });
+  assert.equal(mismatch.files[0].contentOmitted, false);
+  assert.equal(mismatch.files[0].content, 'first\nsecond');
   await assert.rejects(() => inspectSourceBatch({ ...input,
     expectedCommit: 'f'.repeat(40) }), /commit mismatch/);
   await assert.rejects(() => inspectSourceBatch({ ...input,
@@ -49,6 +61,16 @@ try {
   assert.equal(summary.diagnostics.length, 1);
   await assert.rejects(() => summarizeTestLog({ path: logPath,
     maxDiagnosticLines: 100 }), /maxDiagnosticLines/);
+  const ansi = '\x1b[32m';
+  await fs.writeFile(logPath, '===== TEST SUMMARY =====\nTotal tests: 262\n' +
+    ansi + '✓ Passed: 262\x1b[0m\n✗ Failed: 0\n⚠️ Skipped checks: 5\n');
+  const native = await summarizeTestLog({path:logPath,exitCode:0});
+  assert.deepEqual([native.passed,native.failed,native.skipped],[262,0,5]);
+  assert.equal(native.countsComplete,true);
+  await fs.writeFile(logPath, '# pass 400\n# fail 0\n===== TEST SUMMARY =====\nTotal tests: 10\n✓ Passed: 12\n✗ Failed: 0\n');
+  const inconsistent = await summarizeTestLog({path:logPath,exitCode:0});
+  assert.equal(inconsistent.passed,null);
+  assert.equal(inconsistent.countsComplete,false);
   console.log('PASS bounded Git source inspection, duplicate detection, SHA-256, budget enforcement, secret rejection, structured test logs');
 } finally {
   await fs.rm(dir, { recursive: true, force: true });

@@ -170,6 +170,7 @@ export const CreateRepoSnapshotArgsSchema = z.object({
   outputPath: z.string(),
   paths: z.array(z.string()).min(1).max(128),
   expectedCommit: z.string().regex(/^[a-fA-F0-9]{40,64}$/).optional(),
+  resourceReadLimit: z.union([z.literal(1), z.literal(2)]).optional(),
 });
 
 export const InspectRepoIdentityArgsSchema = z.object({
@@ -183,7 +184,9 @@ export const InspectSourceBatchArgsSchema = z.object({
     path: z.string(),
     startLine: z.number().int().positive(),
     endLine: z.number().int().positive(),
+    knownSelectedSha256: z.string().regex(/^[a-fA-F0-9]{64}$/).optional(),
   })).min(1).max(20),
+  responseMode: z.enum(['full', 'compact']).optional(),
   maxTotalBytes: z.number().int().min(512).max(16384).optional(),
   maxEstimatedTokens: z.number().int().min(1).max(4000).optional(),
 });

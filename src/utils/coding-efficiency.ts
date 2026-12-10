@@ -3,6 +3,7 @@ export interface CodingCallSample {
   duration?: number;
   success: boolean;
   storedResponseBytes?: number;
+  responseBytes?: number;
 }
 
 const CODING_TOOLS = new Set([
@@ -18,6 +19,7 @@ export function summarizeCodingEfficiency(calls: CodingCallSample[]) {
   const byTool: Record<string, { calls: number; succeeded: number; failed: number }> = {};
   const durations: number[] = [];
   let sampledStoredResponseBytes = 0;
+  let measuredResponseBytes = 0, measuredResponseCalls = 0;
   for (const call of coding) {
     const item = byTool[call.toolName] ?? { calls: 0, succeeded: 0, failed: 0 };
     item.calls++;
@@ -26,6 +28,9 @@ export function summarizeCodingEfficiency(calls: CodingCallSample[]) {
     byTool[call.toolName] = item;
     if (typeof call.storedResponseBytes === 'number' && Number.isSafeInteger(call.storedResponseBytes)
       && call.storedResponseBytes >= 0) sampledStoredResponseBytes += call.storedResponseBytes;
+    if (typeof call.responseBytes === 'number' && Number.isSafeInteger(call.responseBytes) && call.responseBytes >= 0) {
+      measuredResponseBytes += call.responseBytes; measuredResponseCalls++;
+    }
     if (typeof call.duration === 'number' && Number.isFinite(call.duration)
       && call.duration >= 0) durations.push(call.duration);
   }
@@ -59,7 +64,8 @@ export function summarizeCodingEfficiency(calls: CodingCallSample[]) {
     maxConsecutiveEditCalls,
     durationMedianMs: percentile(0.5),
     durationP95Ms: percentile(0.95),
-    sampledStoredResponseBytes,
+    sampledStoredResponseBytes, measuredResponseBytes, measuredResponseCalls,
+    estimatedMeasuredResponseTokens: Math.ceil(measuredResponseBytes / 4),
     estimatedStoredResponseTokens: Math.ceil(sampledStoredResponseBytes / 4),
     storedResponseEstimateMethod: 'UTF-8 serialized history bytes / 4; may omit truncated original tool outputs',
     byTool,

@@ -25,6 +25,7 @@ interface Entry {
   name: string;
   expiresAt: number;
   reads: number;
+  readLimit: 1 | 2;
 }
 
 const retained = new Map<string, Entry>();
@@ -37,7 +38,7 @@ function expire(now = Date.now()): void {
     if (issuedBlobs[i].at <= now - BLOB_WINDOW_MS) issuedBlobs.splice(i, 1);
   }
   for (const [token, entry] of retained) {
-    if (entry.expiresAt <= now || entry.reads >= 2) retained.delete(token);
+    if (entry.expiresAt <= now || entry.reads >= entry.readLimit) retained.delete(token);
   }
 }
 
@@ -70,10 +71,17 @@ function parseUri(uri: string): { token: string; name: string } | null {
 export async function retainNativeSnapshot(
   filePath: string, expectedSha256: string,
 ): Promise<{ uri: string; name: string; mimeType: string; size: number }> {
-  const name = path.basename(filePath);
-  if (!validName(name)) throw new Error('Native snapshot filename must be a safe ZIP filename');
-  expire();
   const buffer = await readFile(filePath);
+  return retainNativeSnapshotBytes(path.basename(filePath), buffer, expectedSha256);
+}
+
+// Reserve synchronously before archive publication; no await inside admission.
+export function retainNativeSnapshotBytes(
+  name: string, buffer: Buffer, expectedSha256: string, readLimit: 1 | 2 = 2,
+): { uri: string; name: string; mimeType: string; size: number } {
+  if (!validName(name)) throw new Error('Native snapshot filename must be a safe ZIP filename');
+  if (readLimit !== 1 && readLimit !== 2) throw new Error('Invalid native snapshot read limit');
+  expire();
   if (buffer.length === 0 || buffer.length > MAX_ITEM_BYTES) {
     throw new Error('Native snapshot exceeds the 16 MiB resource limit');
   }
@@ -89,9 +97,16 @@ export async function retainNativeSnapshot(
   const uri = `mcp-file://files/${token}/${encodeURIComponent(name)}`;
   retained.set(token, {
     bytes: buffer, size: buffer.length, hash: actualSha256, name,
-    expiresAt: Date.now() + TTL_MS, reads: 0,
+    expiresAt: Date.now() + TTL_MS, reads: 0, readLimit,
   });
   return { uri, name, mimeType: 'application/zip', size: buffer.length };
+}
+
+export function releaseNativeSnapshot(uri: string): boolean {
+  const parsed = parseUri(uri);
+  if (!parsed) return false;
+  const entry = retained.get(parsed.token);
+  return !!entry && entry.name === parsed.name && retained.delete(parsed.token);
 }
 
 export function readNativeSnapshot(uri: string): {

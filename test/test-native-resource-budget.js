@@ -3,7 +3,7 @@ import {randomBytes,createHash} from 'node:crypto';
 import {mkdtemp,writeFile,rm} from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import {retainNativeSnapshot,readNativeSnapshot,nativeSnapshotStats}
+import {retainNativeSnapshot,retainNativeSnapshotBytes,releaseNativeSnapshot,readNativeSnapshot,nativeSnapshotStats}
   from '../dist/utils/native-snapshot-resource.js';
 const root=await mkdtemp(path.join(os.tmpdir(),'dc-ai017-blob-budget-'));
 const sha=b=>createHash('sha256').update(b).digest('hex');
@@ -33,5 +33,18 @@ try{
   assert.ok(readNativeSnapshot(second.uri),'rejected read must not consume ticket');
   assert.equal(readNativeSnapshot(second.uri),null,'two reads exhaust ticket');
  }finally{Date.now=real}
+ const tiny=Buffer.from('fixture');
+ const real2=Date.now;
+ try {
+  Date.now=()=>real2()+121000;
+  const tickets=Array.from({length:3},(_,i)=>retainNativeSnapshotBytes('small'+i+'.zip',tiny,sha(tiny),1));
+  assert.throws(()=>retainNativeSnapshotBytes('fourth.zip',tiny,sha(tiny),1),/budget exhausted/);
+  assert.ok(readNativeSnapshot(tickets[0].uri));
+  assert.equal(readNativeSnapshot(tickets[0].uri),null);
+  const next=retainNativeSnapshotBytes('fourth.zip',tiny,sha(tiny),1);
+  assert.equal(releaseNativeSnapshot(next.uri),true);
+  assert.equal(readNativeSnapshot(next.uri),null);
+  for(const ticket of tickets.slice(1))assert.equal(releaseNativeSnapshot(ticket.uri),true);
+ } finally {Date.now=real2;}
  console.log('PASS: 2x12MiB binary resources, 48MiB/30s encoded-byte emission cap, rejected-read retry, ticket exhaustion and SHA-256');
 }finally{await rm(root,{recursive:true,force:true})}

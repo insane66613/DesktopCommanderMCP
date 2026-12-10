@@ -71,6 +71,7 @@ export async function handleGetCodingEfficiency(args: unknown): Promise<ServerRe
       toolName: call.toolName, duration: call.duration,
       success: call.output.isError !== true,
       storedResponseBytes: Buffer.byteLength(JSON.stringify(call.output), 'utf8'),
+      responseBytes: call.response_bytes,
     })));
     return {
       content: [{ type: 'text', text: 'Coding calls=' + result.codingCalls +

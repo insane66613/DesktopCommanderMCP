@@ -13,6 +13,14 @@ Status: candidate source only. This document does not attest a production deploy
 7. Use `summarize_test_log` for short diagnostics while retaining the original full test logs. The supplied exit code must come from an observed process, not inferred log content.
 8. Use `get_coding_efficiency` to inspect rolling history counts, latency and approximate context-size proxies, never to claim verified task completion.
 
+## Benchmark follow-up options
+
+Use `responseMode: "compact"` when the client consumes structuredContent: it avoids repeating source text in the unstructured fallback. To omit a slice on subsequent reads, supply its previously verified `knownSelectedSha256` on that slice; a mismatch returns full content. A repeated-read flag alone never suppresses content.
+
+For a client that needs exactly one resource read, set `resourceReadLimit: 1` on create_repo_snapshot. Default two-read behavior remains compatible with existing clients. Capacity is reserved before the ZIP is published; rejected admissions do not create a destination archive. No public abandoned-ticket cancellation tool is introduced: unread tickets expire after their existing TTL.
+
+The coding efficiency tool separately reports measured pre-history-cap serialized response sizes for newly recorded calls and retained history sizes. Neither is actual model-token telemetry.
+
 ## Security and limits
 
 - The stage tool rejects dirty or stale sources, mismatched branches, patch hashes, uncommitted paths, file creation/deletion/rename, mode changes (including 100644/100755), symlinks and nontextual/binary patches. It compares the staged index mode to the pinned Git source mode as defense in depth, changes only a newly created detached worktree and leaves the source checkout alone.
@@ -23,6 +31,8 @@ Status: candidate source only. This document does not attest a production deploy
 - Duplicate-read flags are process-local, keyed by Git identity, blob and requested line range. They do not imply identical user intent.
 - A test-log summary may omit older lines when the input exceeds 2 MiB. Its count parser is heuristic, not the authority for test success.
 - Source deployment requires a separate approved immutable release, independent Copilot review when governed, native initialization/list/call tests, runtime readback and rollback evidence. Portal GUI restart is not a routine tool-release step.
+
+Run `node scripts/benchmark-coding-reliability.mjs [absolute baseline dist/index.js]` for an isolated stdio comparison of the specified build. The harness creates a disposable synthetic repository, isolates config/home, measures repeated operations, verifies archive hashes and never connects to production listeners. Compare the same transport and host; serialized bytes are a proxy, not model context telemetry.
 
 ## Acceptance
 

@@ -163,6 +163,33 @@ try {
   } finally {
     Date.now = realNow;
   }
+  // Fill the shared registry through the actual handler, then prove that a
+  // rejected request cannot publish an archive or disturb existing archives.
+  const capacityTickets = [];
+  for (let i = 0; i < 3; i++) {
+    const outputPath = path.join(exports, 'capacity-' + i + '.zip');
+    const r = await handleCreateRepoSnapshot({ ...args, outputPath, resourceReadLimit: 1 });
+    assert.equal(r.isError, undefined, JSON.stringify(r).slice(0, 500));
+    capacityTickets.push(r.content.find(x => x.type === 'resource_link').uri);
+  }
+  const deniedPath = path.join(exports, 'capacity-denied.zip');
+  const denied = await handleCreateRepoSnapshot({ ...args, outputPath: deniedPath, resourceReadLimit: 1 });
+  assert.equal(denied.isError, true);
+  assert.match(JSON.stringify(denied), /budget exhausted/);
+  assert.equal(await fs.stat(deniedPath).then(()=>true,()=>false), false);
+  assert.ok(readNativeSnapshot(capacityTickets[0]));
+  assert.equal(readNativeSnapshot(capacityTickets[0]), null);
+  // Occupied destination must release the pre-publication reservation.
+  const occupied = await handleCreateRepoSnapshot({ ...args, outputPath: args.outputPath, resourceReadLimit: 1 });
+  assert.equal(occupied.isError, true);
+  assert.equal(sha(await fs.readFile(args.outputPath)), firstResult.sha256);
+  assert.equal(nativeSnapshotStats().entries, 2);
+  const fresh = await handleCreateRepoSnapshot({ ...args, outputPath: deniedPath, resourceReadLimit: 1 });
+  assert.equal(fresh.isError, undefined);
+  assert.ok(readNativeSnapshot(fresh.content.find(x => x.type === 'resource_link').uri));
+  for (const uri of capacityTickets.slice(1)) assert.ok(readNativeSnapshot(uri));
+  assert.equal(nativeSnapshotStats().entries, 0);
+  assert.equal((await fs.readdir(exports)).filter(x => x.includes('.pending-')).length, 0);
   console.log('AI-017 DeskCommand native resource: Git identity, sealed binary, short-lived bearer, and tamper/URI tests PASS');
 } finally {
   await fs.rm(base, { recursive: true, force: true });

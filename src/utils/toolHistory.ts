@@ -39,6 +39,7 @@ export interface ToolCallOutcome {
   attempt: 0 | 1;
   outcome?: 'success' | 'error' | 'handler_exception';
   argument_bytes?: number;
+  response_bytes?: number;
   started_at?: string;
   exit_code?: number;
 }

@@ -64,6 +64,21 @@ try {
   } });
   assert.equal(inspected.isError, undefined);
   assert.equal(inspected.structuredContent.files[0].content.trim(), 'const answer = 1;');
+  const compact = await client.callTool({ name: 'inspect_source_batch', arguments: {
+    repoPath: repo, expectedCommit: commit, responseMode: 'compact',
+    requests: [{ path: 'src/case.ts', startLine: 1, endLine: 1 }]
+  } });
+  assert.equal(compact.isError, undefined);
+  assert.equal(compact.structuredContent.files[0].content.trim(), 'const answer = 1;');
+  assert.ok(!compact.content[0].text.includes('const answer = 1;'));
+  const omitted = await client.callTool({ name: 'inspect_source_batch', arguments: {
+    repoPath: repo, expectedCommit: commit, responseMode: 'compact',
+    requests: [{ path: 'src/case.ts', startLine: 1, endLine: 1,
+      knownSelectedSha256: compact.structuredContent.files[0].selectedSha256 }]
+  } });
+  assert.equal(omitted.isError, undefined);
+  assert.equal(omitted.structuredContent.files[0].contentOmitted, true);
+  assert.equal(omitted.structuredContent.returnedBytes, 0);
   const tests = await client.callTool({ name: 'summarize_test_log',
     arguments: { path: logPath, exitCode: 0 } });
   assert.equal(tests.isError, undefined);

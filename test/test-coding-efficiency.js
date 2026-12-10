@@ -8,7 +8,7 @@ assert.equal(empty.callsPerVerifiedTask, null);
 assert.equal(empty.actualContextRemaining, null);
 
 const result = summarizeCodingEfficiency([
-  { toolName: 'read_file', success: true, duration: 10, storedResponseBytes: 100 },
+  { toolName: 'read_file', success: true, duration: 10, storedResponseBytes: 100, responseBytes: 250 },
   { toolName: 'edit_block', success: true, duration: 20 },
   { toolName: 'write_file', success: false, duration: 30 },
   { toolName: 'start_process', success: true, duration: 40 },
@@ -27,5 +27,8 @@ assert.equal(result.durationP95Ms, 60);
 assert.equal(result.byTool['read_file'].succeeded, 1);
 assert.equal(result.sampledStoredResponseBytes, 100);
 assert.equal(result.estimatedStoredResponseTokens, 25);
+assert.equal(result.measuredResponseBytes, 250);
+assert.equal(result.measuredResponseCalls, 1);
+assert.equal(result.estimatedMeasuredResponseTokens, 63);
 assert.equal(result.callsPerVerifiedTask, null);
 console.log('PASS coding efficiency bounded-history aggregate and uncertainty guards');

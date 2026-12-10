@@ -51,7 +51,7 @@ import { downloadReceivedFile } from '../utils/receive-download.js';
 import { createRepoSnapshot } from '../utils/repo-snapshot.js';
 import { inspectRepoIdentity, stageRepoPatch } from '../utils/repo-coding-transaction.js';
 import { inspectSourceBatch, summarizeTestLog } from '../utils/coding-inspection.js';
-import { retainNativeSnapshot } from '../utils/native-snapshot-resource.js';
+import { retainNativeSnapshotBytes, releaseNativeSnapshot } from '../utils/native-snapshot-resource.js';
 import { resolvePreviewFileType } from '../ui/file-preview/shared/preview-file-types.js';
 
 /**
@@ -452,9 +452,10 @@ export async function handleInspectSourceBatch(args: unknown): Promise<ServerRes
         }
         const result = await inspectSourceBatch({ ...parsed, repoPath });
         const response: ServerResult = {
-            content: [{ type: 'text', text: 'Verified source slices: ' +
-                result.files.map(file => '[' + file.path + ':' + file.startLine +
-                    '-' + file.endLine + ']\n' + file.content).join('\n') }],
+            content: [{ type: 'text', text: parsed.responseMode === 'compact'
+                ? 'Verified ' + result.files.length + ' source slices; content and hashes in structuredContent.'
+                : 'Verified source slices: ' + result.files.map(file => '[' + file.path + ':' + file.startLine +
+                    '-' + file.endLine + ']\n' + (file.contentOmitted ? '[caller-confirmed hash; unchanged]' : file.content)).join('\n') }],
             structuredContent: { ...result },
         };
         if (serializedBytes(response) > MAX_TOOL_RESPONSE_BYTES) {
@@ -649,10 +650,15 @@ export async function handleCreateRepoSnapshot(args: unknown): Promise<ServerRes
                 throw new Error('Sensitive source path rejected by DeskCommand export policy');
             }
         }
+        let resource: ReturnType<typeof retainNativeSnapshotBytes> | undefined;
         const snapshot = await createRepoSnapshot({
             repoPath, outputPath, paths: parsed.paths, expectedCommit: parsed.expectedCommit,
+        }, (archive, digest) => {
+            const ticket = retainNativeSnapshotBytes(path.basename(outputPath), archive, digest, parsed.resourceReadLimit);
+            resource = ticket;
+            return () => { releaseNativeSnapshot(ticket.uri); };
         });
-        const resource = await retainNativeSnapshot(snapshot.filePath, snapshot.sha256);
+        if (!resource) throw new Error('Native snapshot reservation missing');
         const details = {
             ...snapshot,
             transferMode: 'mcp_resource_link',

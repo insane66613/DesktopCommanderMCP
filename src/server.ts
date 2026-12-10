@@ -2104,7 +2104,7 @@ async function handleCallToolRequestCore(request: CallToolRequest, signal?: Abor
             toolHistory.addCall(name, args, budgetToolResponse(output), Date.now() - startTime, {
                 request_id: correlation.request_id, attempt: correlation.attempt,
                 outcome: correlation.outcome ?? (output.isError ? 'error' : 'success'),
-                argument_bytes: serializedBytes(args ?? {}), started_at: new Date(startTime).toISOString(),
+                argument_bytes: serializedBytes(args ?? {}), response_bytes: serializedBytes(output), started_at: new Date(startTime).toISOString(),
                 ...(typeof exitCode === 'number' && Number.isFinite(exitCode) ? { exit_code: exitCode } : {}),
             });
         }

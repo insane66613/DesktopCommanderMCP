@@ -1,6 +1,6 @@
 import { execFileSync } from 'node:child_process';
-import { createHash } from 'node:crypto';
-import { open, realpath, stat } from 'node:fs/promises';
+import { createHash, randomBytes } from 'node:crypto';
+import { open, realpath, stat, unlink, link } from 'node:fs/promises';
 import path from 'node:path';
 import PizZip from 'pizzip';
 
@@ -65,7 +65,8 @@ function sha256(value: Buffer): string {
   return createHash('sha256').update(value).digest('hex');
 }
 
-export async function createRepoSnapshot(input: RepoSnapshotInput): Promise<RepoSnapshotResult> {
+export async function createRepoSnapshot(input: RepoSnapshotInput,
+  reserve?: (archive: Buffer, digest: string) => () => void): Promise<RepoSnapshotResult> {
   if (!path.isAbsolute(input.repoPath) || !path.isAbsolute(input.outputPath)) {
     throw new Error('Repository and output paths must both be absolute');
   }
@@ -134,17 +135,31 @@ export async function createRepoSnapshot(input: RepoSnapshotInput): Promise<Repo
   }
   // Validate the destination using Desktop Commander's existing boundary checks
   // in the tool handler, then atomically refuse any overwrite here.
-  const handle = await open(target, 'wx', 0o600);
-  try {
-    await handle.writeFile(archive);
-  } finally {
-    await handle.close();
-  }
   if (git(root, ['rev-parse', 'HEAD']).toString('utf8').trim() !== commit) {
     throw new Error('Source HEAD changed while snapshot was generated');
   }
+  const digest = sha256(archive);
+  const release = reserve?.(archive, digest);
+  // Publish only a complete exclusively created sibling, never overwrite.
+  const temp = target + '.pending-' + randomBytes(16).toString('hex');
+  let ownedTemp = false;
+  try {
+    const handle = await open(temp, 'wx', 0o600);
+    ownedTemp = true;
+    try { await handle.writeFile(archive); await handle.sync(); }
+    finally { await handle.close(); }
+    if (git(root, ['rev-parse', 'HEAD']).toString('utf8').trim() !== commit) {
+      throw new Error('Source HEAD changed while snapshot was generated');
+    }
+    await link(temp, target);
+  } catch (error) {
+    release?.();
+    throw error;
+  } finally {
+    if (ownedTemp) await unlink(temp).catch(() => {});
+  }
   return {
-    filePath: target, sha256: sha256(archive), byteCount: archive.length,
+    filePath: target, sha256: digest, byteCount: archive.length,
     sourceCommit: commit, fileCount: files.length, manifestName: MANIFEST_NAME,
   };
 }
