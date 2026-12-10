@@ -253,6 +253,7 @@ export class TerminalManager {
       const onChange = () => { if (changed()) finish(); };
       this.processNotifications.on(event, onChange);
       timer = setTimeout(finish, Math.min(Math.max(1, timeoutMs), 600000));
+      timer.unref?.();
       onChange();
     });
   }

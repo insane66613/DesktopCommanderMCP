@@ -30,7 +30,7 @@ Existing managed interactive terminal sessions support multiple follow-up intera
 
 ## Native Git and context
 
-inspect_repo_identity obtains full HEAD, branch, clean state and worktree directories from two Git invocations instead of six, using rev-parse plus porcelain v2. inspect_source_batch preserves its 1-20 requested-slice interface and bounded Git cat-file --batch, while caching immutable committed Git blobs within the process (8 MiB LRU cap, rooted by Git common directory and object ID). All calls still validate the Git worktree, source commit and allowed paths. Known selected SHA-256 content can be omitted to avoid repeating unchanged text.
+inspect_repo_identity obtains full HEAD, branch, clean state and worktree directories from two Git invocations instead of six, using rev-parse plus porcelain v2. inspect_source_batch preserves its 1-20 requested-slice interface and bounded Git cat-file --batch, while caching immutable committed Git blobs within the process (8 MiB blob-buffer-byte LRU cap and 64 entries, rooted by Git common directory and object ID; the cap is not a total V8 heap memory claim). All calls still validate the Git worktree, source commit and allowed paths. Known selected SHA-256 content can be omitted to avoid repeating unchanged text.
 
 ## Dashboard and measurement
 

@@ -526,7 +526,9 @@ async function executeReadProcessOutputCore(
   if (session && offset === 0 && character_offset === undefined) {
     await terminalManager.waitForProcessOutputChange(pid, initialVersion, timeout_ms);
   }
-  performancePhases.observe('outputWait', performance.now() - waitStartedAt);
+  if ((await configManager.getConfig()).performanceMetricsEnabled !== false) {
+    performancePhases.observe('outputWait', performance.now() - waitStartedAt);
+  }
   // Preserve the existing 8 KiB default page and cursor efficiency. Because
   // model-facing clients may receive only structuredContent, send the page in
   // both MCP surfaces. Limit explicit larger pages so the full dual-surface

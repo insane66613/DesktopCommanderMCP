@@ -826,7 +826,7 @@ export function renderConfigEditor(container: HTMLElement, controller: ReturnTyp
         ' ms | output wait P95: ' + metricNumber(outputWait?.p95Ms) + ' ms</div>',
       '<div class="setting-info">UI replay suppressed: ' + metricNumber(uiReplay?.suppressed) +
         ' | immutable Git cache: ' + metricNumber(cache?.entries) + ' blobs, ' +
-        metricNumber(cache?.bytes) + ' bytes</div>',
+        metricNumber(cache?.blobBytes) + ' blob bytes (cap excludes JS heap)</div>',
       '<p>Process-local samples; transport and caller retries are not measured here.</p>',
       '</div></div></section>',
     ].join('') : '';

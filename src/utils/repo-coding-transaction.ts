@@ -103,7 +103,8 @@ export async function inspectRepoIdentity(repoPath: string): Promise<RepoIdentit
   const branchName = head.slice('# branch.head '.length);
   const branch = branchName === '(detached)' ? 'DETACHED' : branchName;
   if (!branch || branch.includes('\0')) throw new Error('Invalid Git branch identity');
-  const clean = statusLines.every(line => line.startsWith('# '));  return { repoPath: root, gitDirectory, gitCommonDirectory, commit, branch,
+  const clean = statusLines.every(line => line.startsWith('# '));
+  return { repoPath: root, gitDirectory, gitCommonDirectory, commit, branch,
     clean, linkedWorktree: canonical(gitDirectory) !== canonical(gitCommonDirectory) };
 }
 

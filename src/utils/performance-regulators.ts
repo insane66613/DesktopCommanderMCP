@@ -1,4 +1,4 @@
-/** Isolated reference candidate for DeskCommand PR91 9f929f3f. Not integrated. */
+/** Bounded local performance-regulator policies; never bypass command authorization. */
 export type Mode = 'enforce' | 'monitor' | 'disabled';
 export type Decision = { allowed: boolean; wouldSuppress: boolean; reason?: string; retryAfterMs?: number };
 export type LaunchPolicy = { mode: Mode; dedupMs: number; windowMs: number; limit: number };

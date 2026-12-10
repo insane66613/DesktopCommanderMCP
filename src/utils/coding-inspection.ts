@@ -8,34 +8,47 @@ const MAX_FILE_BYTES = 512 * 1024;
 const MAX_LOG_BYTES = 2 * 1024 * 1024;
 const MAX_BATCH_BYTES = 16 * 1024;
 const recentReads = new Map<string, number>();
-// Process-local immutable committed Git blobs. Never cache a mutable working tree
-// or bypass each request's repository/path/commit authorization checks.
+// Process-local immutable committed Git blobs. The cap is only blob Buffer bytes,
+// not total V8 heap memory; decoded line arrays exist only within one request.
 const GIT_BLOB_CACHE_MAX_BYTES = 8 * 1024 * 1024;
-const immutableBlobCache = new Map<string, { blob: Buffer; lines: string[] }>();
-let immutableBlobCacheBytes = 0;
-export function getImmutableBlobCacheMetrics() {
-  return { entries: immutableBlobCache.size, bytes: immutableBlobCacheBytes,
-           capacityBytes: GIT_BLOB_CACHE_MAX_BYTES };
-}
-function cachedBlob(key: string) {
-  const value = immutableBlobCache.get(key);
-  if (value) { immutableBlobCache.delete(key); immutableBlobCache.set(key, value); }
-  return value;
-}
-function rememberBlob(key: string, value: { blob: Buffer; lines: string[] }) {
-  if (value.blob.length > GIT_BLOB_CACHE_MAX_BYTES) return;
-  const old = immutableBlobCache.get(key);
-  if (old) { immutableBlobCacheBytes -= old.blob.length; immutableBlobCache.delete(key); }
-  immutableBlobCache.set(key, value);
-  immutableBlobCacheBytes += value.blob.length;
-  while (immutableBlobCacheBytes > GIT_BLOB_CACHE_MAX_BYTES) {
-    const oldest = immutableBlobCache.keys().next().value;
-    if (oldest === undefined) break;
-    immutableBlobCacheBytes -= immutableBlobCache.get(oldest)!.blob.length;
-    immutableBlobCache.delete(oldest);
+const GIT_BLOB_CACHE_MAX_ENTRIES = 64;
+export class ImmutableGitBlobCache {
+  private readonly blobs = new Map<string, Buffer>();
+  private blobBytes = 0;
+  constructor(
+    private readonly capacityBlobBytes = GIT_BLOB_CACHE_MAX_BYTES,
+    private readonly entryLimit = GIT_BLOB_CACHE_MAX_ENTRIES,
+  ) {
+    if (!Number.isSafeInteger(capacityBlobBytes) || capacityBlobBytes < 1 ||
+        !Number.isSafeInteger(entryLimit) || entryLimit < 1) {
+      throw new RangeError('Invalid Git cache capacity');
+    }
+  }
+  metrics() {
+    return { entries: this.blobs.size, blobBytes: this.blobBytes,
+             capacityBlobBytes: this.capacityBlobBytes, entryLimit: this.entryLimit };
+  }
+  get(key: string): Buffer | undefined {
+    const hit = this.blobs.get(key);
+    if (hit) { this.blobs.delete(key); this.blobs.set(key, hit); }
+    return hit;
+  }
+  put(key: string, blob: Buffer): void {
+    if (blob.length > this.capacityBlobBytes) return;
+    const previous = this.blobs.get(key);
+    if (previous) { this.blobBytes -= previous.length; this.blobs.delete(key); }
+    this.blobs.set(key, blob);
+    this.blobBytes += blob.length;
+    while (this.blobs.size > this.entryLimit || this.blobBytes > this.capacityBlobBytes) {
+      const oldest = this.blobs.keys().next().value;
+      if (oldest === undefined) break;
+      this.blobBytes -= this.blobs.get(oldest)!.length;
+      this.blobs.delete(oldest);
+    }
   }
 }
-
+const immutableBlobCache = new ImmutableGitBlobCache();
+export function getImmutableBlobCacheMetrics() { return immutableBlobCache.metrics(); }
 export interface SourceSliceRequest {
   path: string;
   startLine: number;
@@ -103,9 +116,12 @@ export async function inspectSourceBatch(input: InspectSourceBatchInput) {
   const blobCache = new Map<string, { blob: Buffer; lines: string[] }>();
   const missed: string[] = [];
   for (const id of ids) {
-    const hit = cachedBlob(identity.gitCommonDirectory + '\0' + id);
-    if (hit) blobCache.set(id, hit);
-    else missed.push(id);
+    const hit = immutableBlobCache.get(identity.gitCommonDirectory + '\0' + id);
+    if (hit) {
+      const lines = hit.toString('utf8').split(/\r?\n/);
+      if (lines.at(-1) === '') lines.pop();
+      blobCache.set(id, { blob: hit, lines });
+    } else missed.push(id);
   }
   if (missed.length) {
     // One native Git process only for uncached immutable blobs, never one per file.
@@ -135,7 +151,7 @@ export async function inspectSourceBatch(input: InspectSourceBatchInput) {
       if (lines.at(-1) === '') lines.pop();
       const value = { blob, lines };
       blobCache.set(id, value);
-      rememberBlob(identity.gitCommonDirectory + '\0' + id, value);
+      immutableBlobCache.put(identity.gitCommonDirectory + '\0' + id, blob);
       position = end + 1;
     }
     if (position !== batch.length) throw new Error('Unexpected trailing Git batch bytes');
