@@ -32,7 +32,7 @@ try{
  const archiveFixture=Buffer.concat(Array.from({length:16384},(_,i)=>createHash('sha256').update(String(i)).digest())).toString('hex');
  await fs.writeFile(path.join(repo,'archive.txt'),archiveFixture);
  git('add','.');git('commit','-qm','fixture');const commit=git('rev-parse','HEAD');
- const log=path.join(base,'tests.log');await fs.writeFile(log,'===== TEST SUMMARY =====\nOverall Results:\nTotal tests: 262\n✓ Passed: 262\n✗ Failed: 0\n⚠️ Skipped checks: 5\n');
+ const log=path.join(base,'tests.log');await fs.writeFile(log,'===== TEST SUMMARY =====\nOverall Results:\nTotal tests: 262\n✓ Passed: 262\n✗ Failed: 0\n⚠️ Skipped checks: 5\nTotal duration: 742737ms\n');
  const transport=new StdioClientTransport({command:process.execPath,args:[entry],env:{...process.env,HOME:home,USERPROFILE:home,APPDATA:home,LOCALAPPDATA:home,DC_TELEMETRY_ENABLED:'false'},stderr:'pipe'});
  await client.connect(transport);
  const requests=files.map(f=>({path:f,startLine:1,endLine:25}));
@@ -50,7 +50,7 @@ try{
  await sample('knownHashBatch',async()=>{const r=await call('inspect_source_batch',{...input,responseMode:'compact',requests:known});assert.equal(r.structuredContent.returnedBytes,0);return r;});
  }
  await sample('identity',()=>call('inspect_repo_identity',{repoPath:repo}));
- await sample('runnerSummary',async()=>{const r=await call('summarize_test_log',{path:log,exitCode:0});if(compact)assert.deepEqual([r.structuredContent.passed,r.structuredContent.failed,r.structuredContent.skipped],[262,0,5]);return r;});
+ await sample('runnerSummary',async()=>{const r=await call('summarize_test_log',{path:log,exitCode:0});if(compact){assert.deepEqual([r.structuredContent.passed,r.structuredContent.failed,r.structuredContent.skipped],[262,0,5]);assert.equal(r.structuredContent.countsComplete,true);}return r;});
  const single=!!listed.tools.find(t=>t.name==='create_repo_snapshot').inputSchema.properties?.resourceReadLimit;
  await sample('nativeArchive',async i=>{
  const r=await call('create_repo_snapshot',{repoPath:repo,expectedCommit:commit,paths:['archive.txt'],outputPath:path.join(base,'out'+i+'.zip'),...(single?{resourceReadLimit:1}:{})});
