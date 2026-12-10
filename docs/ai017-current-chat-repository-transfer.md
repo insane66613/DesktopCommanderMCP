@@ -50,6 +50,10 @@ The host receives a binary resource using MCP's wire-level `blob` encoding,
 which is Base64 in the MCP protocol, **not Base64 in model-visible tool text**.
 The link expires after 10 minutes or five reads; no unbounded public URL exists.
 
+Both native stdio and isolated Streamable HTTP (JSON mode) MCP acceptance
+tests verified initialize/list/call, the resource_link and a SHA-matched
+resources/read response. Neither test imports a file into ChatGPT itself.
+
 ChatGPT-host-managed import into the initiating chat's Python sandbox is
 environment-dependent. Until a live deployed canary obtains the exact ZIP
 there and independently checks SHA-256, the outcome remains HOST MATERIALIZATION
