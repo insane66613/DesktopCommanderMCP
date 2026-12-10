@@ -8,6 +8,7 @@ import PizZip from 'pizzip';
 import { createRepoSnapshot } from '../dist/utils/repo-snapshot.js';
 import { handleCreateRepoSnapshot } from '../dist/handlers/filesystem-handlers.js';
 import { readNativeSnapshot, nativeSnapshotStats } from '../dist/utils/native-snapshot-resource.js';
+import { toolHistory } from '../dist/utils/toolHistory.js';
 
 const base = await fs.mkdtemp(path.join(os.tmpdir(), 'dc-ai017-snapshot-'));
 const repo = path.join(base, 'repo');
@@ -107,6 +108,14 @@ try {
   assert.equal(readNativeSnapshot(nativeLink.uri.replace('/handled.zip', '/changed.zip')), null);
   assert.equal(readNativeSnapshot('mcp-file://files/badtoken/handled.zip'), null);
   assert.ok(nativeSnapshotStats().entries >= 1);
+  toolHistory.addCall('create_repo_snapshot', args, handled);
+  const historyRecord = toolHistory.getRecentCalls({
+    maxResults: 1, toolName: 'create_repo_snapshot',
+  })[0];
+  const historyJson = JSON.stringify(historyRecord);
+  assert.ok(historyJson.includes('[redacted]'));
+  assert.ok(!historyJson.includes(nativeLink.uri),
+    'opaque resource token must not enter durable tool history');
   // An already-issued resource stays pinned to the exact source bytes even if
   // another process modifies the local ZIP afterward.
   await fs.writeFile(path.join(exports, 'handled.zip'), 'tampered');

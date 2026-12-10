@@ -298,7 +298,22 @@ class ToolHistory {
       timestamp: new Date().toISOString(),
       toolName,
       arguments: redactToolArguments(toolName, args),
-      output: this.capOutput(output),
+      output: this.capOutput(toolName === 'create_repo_snapshot'
+        ? {
+            ...output,
+            // Native MCP resource URIs contain bearer capabilities. They
+            // must not leak into the durable tool-history JSONL file or a
+            // later get_recent_tool_calls result used by another client.
+            content: output.content.map(item => item.type === 'resource_link'
+              ? { type: 'text', text: '[native repository resource link redacted from history]' }
+              : item),
+            ...(output.structuredContent && typeof output.structuredContent === 'object'
+              ? { structuredContent: {
+                  ...output.structuredContent,
+                  resourceUri: '[redacted]',
+                } }
+              : {}),
+          } : output),
       duration,
       ...outcome,
     };
