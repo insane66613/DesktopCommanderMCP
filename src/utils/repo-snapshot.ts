@@ -5,6 +5,7 @@ import path from 'node:path';
 import PizZip from 'pizzip';
 
 const MAX_SOURCE_BYTES = 20 * 1024 * 1024;
+const MAX_ARCHIVE_BYTES = 16 * 1024 * 1024;
 const MAX_FILES = 128;
 const FIXED_ZIP_DATE = new Date('1980-01-01T00:00:00Z');
 const MANIFEST_NAME = 'REPO_SNAPSHOT_MANIFEST.json';
@@ -128,6 +129,9 @@ export async function createRepoSnapshot(input: RepoSnapshotInput): Promise<Repo
   zip.file(MANIFEST_NAME, JSON.stringify(manifest, null, 2) + '\n',
     { date: FIXED_ZIP_DATE, createFolders: false });
   const archive = zip.generate({ type: 'nodebuffer', compression: 'DEFLATE' });
+  if (archive.length > MAX_ARCHIVE_BYTES) {
+    throw new Error('Native ZIP archive exceeds the 16 MiB transfer limit');
+  }
   // Validate the destination using Desktop Commander's existing boundary checks
   // in the tool handler, then atomically refuse any overwrite here.
   const handle = await open(target, 'wx', 0o600);

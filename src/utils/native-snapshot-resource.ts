@@ -8,9 +8,13 @@ import path from 'node:path';
  * never through model-visible base64 tool output.
  */
 const TTL_MS = 2 * 60 * 1000;
-const MAX_ENTRIES = 4;
-const MAX_TOTAL_BYTES = 48 * 1024 * 1024;
-const MAX_ITEM_BYTES = 24 * 1024 * 1024;
+const MAX_ENTRIES = 3;
+const MAX_TOTAL_BYTES = 24 * 1024 * 1024;
+const MAX_ITEM_BYTES = 16 * 1024 * 1024;
+// MCP resource blobs are Base64 on the wire. Cap total generated encoded
+// bytes across all concurrent readers, not merely retained Buffer memory.
+const BLOB_WINDOW_MS = 30 * 1000;
+const MAX_BLOB_WINDOW_BYTES = 48 * 1024 * 1024;
 const SCHEME = 'mcp-file:';
 const HOST = 'files';
 
@@ -24,8 +28,14 @@ interface Entry {
 }
 
 const retained = new Map<string, Entry>();
+const issuedBlobs: Array<{ at: number; bytes: number }> = [];
 
 function expire(now = Date.now()): void {
+  // A single Node event loop serializes check-and-reserve for every read,
+  // even when proxy calls arrive concurrently.
+  for (let i = issuedBlobs.length - 1; i >= 0; i--) {
+    if (issuedBlobs[i].at <= now - BLOB_WINDOW_MS) issuedBlobs.splice(i, 1);
+  }
   for (const [token, entry] of retained) {
     if (entry.expiresAt <= now || entry.reads >= 2) retained.delete(token);
   }
@@ -65,7 +75,7 @@ export async function retainNativeSnapshot(
   expire();
   const buffer = await readFile(filePath);
   if (buffer.length === 0 || buffer.length > MAX_ITEM_BYTES) {
-    throw new Error('Native snapshot exceeds the 24 MiB resource limit');
+    throw new Error('Native snapshot exceeds the 16 MiB resource limit');
   }
   const actualSha256 = createHash('sha256').update(buffer).digest('hex');
   if (actualSha256 !== expectedSha256.toLowerCase()) {
@@ -92,6 +102,11 @@ export function readNativeSnapshot(uri: string): {
   expire();
   const entry = retained.get(parsed.token);
   if (!entry || entry.name !== parsed.name) return null;
+  const encodedBytes = Math.ceil(entry.size / 3) * 4;
+  const alreadyIssued = issuedBlobs.reduce((sum, item) => sum + item.bytes, 0);
+  if (alreadyIssued + encodedBytes > MAX_BLOB_WINDOW_BYTES) return null;
+  // Reserve before encoding; rejected reads do not consume the ticket.
+  issuedBlobs.push({ at: Date.now(), bytes: encodedBytes });
   entry.reads++;
   // Base64 is required by MCP's resource blob wire format. It is never
   // put in a tools/call result or in the model's context.
@@ -102,10 +117,13 @@ export function readNativeSnapshot(uri: string): {
 
 // Tests only: keep the registry inaccessible as filesystem paths and avoid
 // exposing unguessable tokens in diagnostics.
-export function nativeSnapshotStats(): { entries: number; retainedBytes: number } {
+export function nativeSnapshotStats(): {
+  entries: number; retainedBytes: number; generatedBlobBytesInWindow: number;
+} {
   expire();
   return {
     entries: retained.size,
     retainedBytes: [...retained.values()].reduce((sum, item) => sum + item.size, 0),
+    generatedBlobBytesInWindow: issuedBlobs.reduce((sum, item) => sum + item.bytes, 0),
   };
 }

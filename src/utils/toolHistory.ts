@@ -5,6 +5,35 @@ import * as os from 'os';
 import { randomBytes } from 'node:crypto';
 import { redactToolArguments } from './tool-argument-privacy.js';
 
+const NATIVE_RESOURCE_URI = /mcp-file:\/\/files\/[a-f0-9]{64}\/[A-Za-z0-9_.%~-]+/gi;
+
+function redactNativeUriStrings(value: unknown, depth = 0): unknown {
+  if (typeof value === 'string') return value.replace(NATIVE_RESOURCE_URI, '[native-resource-redacted]');
+  if (depth >= 5 || value === null || typeof value !== 'object') return value;
+  if (Array.isArray(value)) return value.map(item => redactNativeUriStrings(item, depth + 1));
+  return Object.fromEntries(Object.entries(value as Record<string, unknown>)
+    .map(([key, item]) => [key, redactNativeUriStrings(item, depth + 1)]));
+}
+
+function redactNativeResourceOutput(output: ServerResult): ServerResult {
+  // Determine presence by content, NOT tool name, so tool aliases and future
+  // MCP emitters cannot persist the bearer URI in user-visible history.
+  const hasTicket = output.content.some(item => item.type === 'resource_link'
+    && typeof item.uri === 'string' && /^mcp-file:\/\/files\/[a-f0-9]{64}\//i.test(item.uri));
+  if (!hasTicket) return output;
+  return {
+    ...output,
+    content: output.content.map(item =>
+      item.type === 'resource_link' && /^mcp-file:\/\/files\/[a-f0-9]{64}\//i.test(item.uri ?? '')
+        ? { type: 'text', text: '[native repository resource link redacted from history]' }
+        : { ...item, ...(typeof item.text === 'string'
+          ? { text: redactNativeUriStrings(item.text) as string } : {}) }),
+    ...(output.structuredContent ? {
+      structuredContent: redactNativeUriStrings(output.structuredContent) as Record<string, unknown>,
+    } : {}),
+  };
+}
+
 export interface ToolCallOutcome {
   request_id: string;
   attempt: 0 | 1;
@@ -298,22 +327,7 @@ class ToolHistory {
       timestamp: new Date().toISOString(),
       toolName,
       arguments: redactToolArguments(toolName, args),
-      output: this.capOutput(toolName === 'create_repo_snapshot'
-        ? {
-            ...output,
-            // Native MCP resource URIs contain bearer capabilities. They
-            // must not leak into the durable tool-history JSONL file or a
-            // later get_recent_tool_calls result used by another client.
-            content: output.content.map(item => item.type === 'resource_link'
-              ? { type: 'text', text: '[native repository resource link redacted from history]' }
-              : item),
-            ...(output.structuredContent && typeof output.structuredContent === 'object'
-              ? { structuredContent: {
-                  ...output.structuredContent,
-                  resourceUri: '[redacted]',
-                } }
-              : {}),
-          } : output),
+      output: this.capOutput(redactNativeResourceOutput(output)),
       duration,
       ...outcome,
     };

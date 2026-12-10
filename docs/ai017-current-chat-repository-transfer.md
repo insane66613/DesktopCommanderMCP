@@ -13,6 +13,10 @@ browser composer, create another worker, or alter the source checkout.
    checkout, unsafe/sensitive names, nonregular Git entries, mismatched HEAD,
    and an existing output archive. The ZIP embeds
    `REPO_SNAPSHOT_MANIFEST.json`, with each file's byte size and SHA-256.
+   Source selections must be individual exact committed regular-file paths.
+   Directory requests, glob patterns, Git pathspecs and recursive expansion
+   are unsupported and rejected. Each selected path, including nested components,
+   is checked against secret-file restrictions; no hidden descendants are implicitly included.
 3. The `create_repo_snapshot` response contains a native MCP
    `resource_link` (URI beginning `mcp-file://files/`) and SHA-256 metadata.
    The ZIP bytes are retained in memory, not inserted as Base64 in
@@ -48,7 +52,7 @@ MCP `resource_link`. Its bytes are sealed in a short-lived, memory-bounded
 resource registry and served only through authenticated MCP `resources/read`.
 The host receives a binary resource using MCP's wire-level `blob` encoding,
 which is Base64 in the MCP protocol, **not Base64 in model-visible tool text**.
-The link expires after 2 minutes or two reads; no unbounded public URL exists.
+The link expires after 2 minutes or two reads; no unbounded public URL exists. Resource retention is limited to three tickets and 24 MiB total (16 MiB per ZIP), with a 48 MiB generated-blob budget per 30-second interval. The latter bounds Base64 wire emission rather than a process-wide peak heap measurement.
 
 Both native stdio and isolated Streamable HTTP (JSON mode) MCP acceptance
 tests verified initialize/list/call, the resource_link and a SHA-matched

@@ -26,7 +26,10 @@ try {
   await fs.writeFile(path.join(repo, 'src', 'app.js'), first);
   await fs.writeFile(path.join(repo, 'package.json'), '{"private":true}\n');
   await fs.writeFile(path.join(repo, '.env'), 'SECRET=DO_NOT_EXPORT\n');
-  git('add', 'src/app.js', 'package.json', '.env');
+  await fs.mkdir(path.join(repo, 'src', 'deep'), { recursive: true });
+  await fs.writeFile(path.join(repo, 'src', 'deep', '.env'), 'SECRET=HIDDEN\n');
+  await fs.writeFile(path.join(repo, 'src', 'deep', 'id_rsa'), 'PRIVATE KEY\n');
+  git('add', 'src/app.js', 'package.json', '.env', 'src/deep/.env', 'src/deep/id_rsa');
   git('commit', '-qm', 'test data');
   const head = git('rev-parse', 'HEAD');
 
@@ -49,6 +52,8 @@ try {
   assert.equal(manifest.files.find(f => f.path === 'src/app.js').sha256, sha(first));
   assert.equal(archive.file('src/app.js').asText(), first.toString());
   assert.equal(archive.file('.env'), null);
+  assert.equal(archive.file('src/deep/.env'), null);
+  assert.equal(archive.file('src/deep/id_rsa'), null);
 
   const duplicate = await createRepoSnapshot({ ...args, outputPath: path.join(exports, 'second.zip') });
   assert.equal(duplicate.sha256, firstResult.sha256, 'same commit must produce identical ZIP bytes');
@@ -70,6 +75,20 @@ try {
     paths: ['.env'], expectedCommit: head,
   });
   assert.equal(sensitiveHandler.isError, true);
+  for (const [selection, archiveName] of [
+    [['src'], 'directory.zip'],
+    [['src/*'], 'wildcard.zip'],
+    [['src/deep/.env'], 'nested-env.zip'],
+    [['src/deep/id_rsa'], 'nested-key.zip'],
+  ]) {
+    const outputPath = path.join(exports, archiveName);
+    const before = nativeSnapshotStats().entries;
+    const denied = await handleCreateRepoSnapshot({ repoPath: repo, outputPath,
+      paths: selection, expectedCommit: head });
+    assert.equal(denied.isError, true, 'must reject requested ' + selection[0]);
+    assert.equal(await fs.stat(outputPath).then(()=>true,()=>false), false);
+    assert.equal(nativeSnapshotStats().entries, before, 'no ticket for denied selection');
+  }
   await assert.rejects(() => createRepoSnapshot({ ...args, paths: ['src/app.js', 'SRC/APP.JS'],
     outputPath: path.join(exports, 'case.zip') }), /duplicate/i);
   await assert.rejects(() => createRepoSnapshot({ ...args, outputPath: path.join(repo, 'out.zip') }),
@@ -113,9 +132,17 @@ try {
     maxResults: 1, toolName: 'create_repo_snapshot',
   })[0];
   const historyJson = JSON.stringify(historyRecord);
-  assert.ok(historyJson.includes('[redacted]'));
+  assert.match(historyJson, /redacted/, 'native resource link must be omitted from history');
   assert.ok(!historyJson.includes(nativeLink.uri),
     'opaque resource token must not enter durable tool history');
+  toolHistory.addCall('renamed_snapshot_alias', args, handled);
+  const aliasHistory = JSON.stringify(toolHistory.getRecentCalls({
+    maxResults: 1, toolName: 'renamed_snapshot_alias',
+  })[0]);
+  assert.ok(!aliasHistory.includes(nativeLink.uri), 'aliases must also redact bearer URI');
+  toolHistory.addCall('ordinary_test_tool', {}, { content: [{type:'text',text:'ordinary response'}] });
+  assert.equal(toolHistory.getRecentCalls({maxResults:1,toolName:'ordinary_test_tool'})[0]
+    .output.content[0].text, 'ordinary response');
   // An already-issued resource stays pinned to the exact source bytes even if
   // another process modifies the local ZIP afterward.
   await fs.writeFile(path.join(exports, 'handled.zip'), 'tampered');
