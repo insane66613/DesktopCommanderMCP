@@ -77,6 +77,17 @@ try {
   await fs.writeFile(logPath, '===== TEST SUMMARY =====\nTotal tests: 262\nPassed: 262\nPassed: 262\nFailed: 0\n');
   const duplicated = await summarizeTestLog({path:logPath,exitCode:0});
   assert.equal(duplicated.countsComplete,false);
+  for (const [kind, extra] of [
+    ['missing', []],
+    ['duplicate identical', ['Skipped checks: 5', 'Skipped checks: 5']],
+    ['duplicate conflicting', ['Skipped checks: 5', 'Skipped checks: 7']],
+    ['malformed', ['Skipped checks: unknown']],
+  ]) {
+    await fs.writeFile(logPath, ['===== TEST SUMMARY =====', 'Total tests: 262', 'Passed: 262', 'Failed: 0', ...extra].join('\n') + '\n');
+    const candidate = await summarizeTestLog({path:logPath,exitCode:0});
+    assert.equal(candidate.countsComplete,false,kind);
+    assert.equal(candidate.skipped,null,kind);
+  }
   console.log('PASS bounded Git source inspection, duplicate detection, SHA-256, budget enforcement, secret rejection, structured test logs');
 } finally {
   await fs.rm(dir, { recursive: true, force: true });

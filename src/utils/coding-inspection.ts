@@ -205,7 +205,7 @@ export async function summarizeTestLog(input: TestLogSummaryInput) {
     const total = label('Total tests');
     const p = label('Passed'), f = label('Failed'), k = label('Skipped checks');
     passed = null; failed = null; skipped = null;
-    if (total !== null && p !== null && f !== null && p + f === total) {
+    if (total !== null && p !== null && f !== null && k !== null && p + f === total) {
       passed = p; failed = f; skipped = k;
     }
   }
@@ -221,7 +221,7 @@ export async function summarizeTestLog(input: TestLogSummaryInput) {
     success: true, logPath: resolved, logBytes: info.size, scannedTailBytes: bytes.length,
     logTruncated: truncated, logSha256: truncated ? null : sha256(bytes),
     exitCode: input.exitCode ?? null, passed, failed, skipped,
-    countsComplete: !truncated && passed !== null && failed !== null,
+    countsComplete: !truncated && passed !== null && failed !== null && skipped !== null,
     diagnostics, diagnosticsOmitted: Math.max(0, allDiagnostics.length - diagnostics.length),
     caveat: 'Counts are parsed from supplied log text; independently verify process exit and full log.',
   };
