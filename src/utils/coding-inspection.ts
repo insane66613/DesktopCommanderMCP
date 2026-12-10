@@ -196,7 +196,10 @@ export async function summarizeTestLog(input: TestLogSummaryInput) {
     const block = tail.slice(summaryIndex);
     const label = (name: string) => {
       const rows = block.split('\n').map(line => line.trim());
-      const matches = rows.map(line => line.match(new RegExp('^(?:(?:✓|✗|⚠️?)\\s*)?' + name + ':\\s*(\\d+)$'))).filter(Boolean);
+      // Windows consoles can decode UTF-8 status bytes with OEM CP437.
+      // Match only the actual status glyphs and their observed CP437 forms.
+      const prefix = '(?:\u2713|\u2717|\u26A0\uFE0F?|\u0393\u00A3\u00F4|\u0393\u00A3\u00F9|\u0393\u00DC\u00E1\u2229\u2555\u00C5)';
+      const matches = rows.map(line => line.match(new RegExp('^(?:' + prefix + '\\s+)?' + name + ':\\s*(\\d+)$'))).filter(Boolean);
       return matches.length === 1 ? Number(matches[0]![1]) : null;
     };
     const total = label('Total tests');

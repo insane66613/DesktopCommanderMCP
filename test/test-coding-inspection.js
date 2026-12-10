@@ -71,6 +71,12 @@ try {
   const inconsistent = await summarizeTestLog({path:logPath,exitCode:0});
   assert.equal(inconsistent.passed,null);
   assert.equal(inconsistent.countsComplete,false);
+  await fs.writeFile(logPath, '\x1b[36m===== TEST SUMMARY =====\x1b[0m\r\nOverall Results:\r\n  Total tests:     262\r\n  \x1b[32m\u0393\u00A3\u00F4 Passed:        262\x1b[0m\r\n  \x1b[32m\u0393\u00A3\u00F9 Failed:        0\x1b[0m\r\n  \x1b[33m\u0393\u00DC\u00E1\u2229\u2555\u00C5  Skipped checks: 5\x1b[0m\r\n');
+  const windows = await summarizeTestLog({path:logPath,exitCode:0});
+  assert.deepEqual([windows.passed,windows.failed,windows.skipped,windows.countsComplete],[262,0,5,true]);
+  await fs.writeFile(logPath, '===== TEST SUMMARY =====\nTotal tests: 262\nPassed: 262\nPassed: 262\nFailed: 0\n');
+  const duplicated = await summarizeTestLog({path:logPath,exitCode:0});
+  assert.equal(duplicated.countsComplete,false);
   console.log('PASS bounded Git source inspection, duplicate detection, SHA-256, budget enforcement, secret rejection, structured test logs');
 } finally {
   await fs.rm(dir, { recursive: true, force: true });
