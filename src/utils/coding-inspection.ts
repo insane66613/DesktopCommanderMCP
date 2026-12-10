@@ -213,8 +213,8 @@ export async function summarizeTestLog(input: TestLogSummaryInput) {
     const nextSection = afterDuration.find(row => row.length > 0);
     const trailingBoundaryValid = nextSection === undefined
       || /^(?:Skipped Checks|Performance Summary):$/i.test(nextSection);
-    // Require ONLY count rows and optional duration in the authoritative
-    // block; unknown prose (including fragmented headings) is ambiguous.
+    // Require ONLY count rows and one valid duration terminator in the
+    // authoritative block; unknown prose or missing duration is incomplete.
     const expectedRow = /^(?:(?:\u2713|\u2717|\u26A0\uFE0F?|\u0393\u00A3\u00F4|\u0393\u00A3\u00F9|\u0393\u00DC\u00E1\u2229\u2555\u00C5)\s+)?(?:Total tests|Passed|Failed|Skipped checks):\s*\d+$/;
     const unexpected = !trailingBoundaryValid || rows.some(row => row.length > 0
       && !expectedRow.test(row) && !durationRow.test(row));
@@ -235,7 +235,8 @@ export async function summarizeTestLog(input: TestLogSummaryInput) {
     const total = label('Total tests');
     const p = label('Passed'), f = label('Failed'), k = label('Skipped checks');
     passed = null; failed = null; skipped = null;
-    if (!unexpected && region.length > 0 && total !== null && p !== null && f !== null && k !== null
+    if (!unexpected && durationIndex >= 0 && region.length > 0
+        && total !== null && p !== null && f !== null && k !== null
         && Number.isSafeInteger(p + f) && p + f === total) {
       passed = p; failed = f; skipped = k;
     }

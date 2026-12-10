@@ -63,7 +63,7 @@ try {
     maxDiagnosticLines: 100 }), /maxDiagnosticLines/);
   const ansi = '\x1b[32m';
   await fs.writeFile(logPath, '===== TEST SUMMARY =====\nOverall Results:\nTotal tests: 262\n' +
-    ansi + '✓ Passed: 262\x1b[0m\n✗ Failed: 0\n⚠️ Skipped checks: 5\n');
+    ansi + '✓ Passed: 262\x1b[0m\n✗ Failed: 0\n⚠️ Skipped checks: 5\nTotal duration: 742737ms\n');
   const native = await summarizeTestLog({path:logPath,exitCode:0});
   assert.deepEqual([native.passed,native.failed,native.skipped],[262,0,5]);
   assert.equal(native.countsComplete,true);
@@ -71,7 +71,7 @@ try {
   const inconsistent = await summarizeTestLog({path:logPath,exitCode:0});
   assert.equal(inconsistent.passed,null);
   assert.equal(inconsistent.countsComplete,false);
-  await fs.writeFile(logPath, '\x1b[36m===== TEST SUMMARY =====\x1b[0m\r\nOverall Results:\r\n  Total tests:     262\r\n  \x1b[32m\u0393\u00A3\u00F4 Passed:        262\x1b[0m\r\n  \x1b[32m\u0393\u00A3\u00F9 Failed:        0\x1b[0m\r\n  \x1b[33m\u0393\u00DC\u00E1\u2229\u2555\u00C5  Skipped checks: 5\x1b[0m\r\n');
+  await fs.writeFile(logPath, '\x1b[36m===== TEST SUMMARY =====\x1b[0m\r\nOverall Results:\r\n  Total tests:     262\r\n  \x1b[32m\u0393\u00A3\u00F4 Passed:        262\x1b[0m\r\n  \x1b[32m\u0393\u00A3\u00F9 Failed:        0\x1b[0m\r\n  \x1b[33m\u0393\u00DC\u00E1\u2229\u2555\u00C5  Skipped checks: 5\x1b[0m\r\n  Total duration: 742737ms\r\n');
   const windows = await summarizeTestLog({path:logPath,exitCode:0});
   assert.deepEqual([windows.passed,windows.failed,windows.skipped,windows.countsComplete],[262,0,5,true]);
   await fs.writeFile(logPath, '===== TEST SUMMARY =====\nTotal tests: 262\nPassed: 262\nPassed: 262\nFailed: 0\n');
@@ -168,7 +168,7 @@ try {
   // a separate valid format, but malformed structured headings fail closed.
   const canonicalCounts = ['===== TEST SUMMARY =====', 'Overall Results:',
     'Total tests: 262', 'Passed: 262', 'Failed: 0',
-    'Skipped checks: 5'].join('\n') + '\n';
+    'Skipped checks: 5', 'Total duration: 742737ms'].join('\n') + '\n';
   const withoutHeading = canonicalCounts.replace('Overall Results:\n','');
   await fs.writeFile(logPath, withoutHeading);
   assert.equal((await summarizeTestLog({path:logPath,exitCode:0})).countsComplete,false,
@@ -194,6 +194,24 @@ try {
       malformed + '\nPassed: 262'));
     assert.equal((await summarizeTestLog({path:logPath,exitCode:0})).countsComplete,false,
       'Unexpected row in authoritative region: ' + malformed);
+  }
+  // A structured summary ending after the last count may be truncated.
+  // Exactly one valid duration terminator is mandatory, unlike TAP.
+  for (const incomplete of [
+    canonicalCounts.replace('Total duration: 742737ms\n', ''),
+    canonicalCounts.replace('Total duration: 742737ms', 'Total duration: invalid'),
+    canonicalCounts.replace('Total duration: 742737ms',
+      'Total duration: 742737ms\nTotal duration: 742737ms'),
+    canonicalCounts.replace('Total duration: 742737ms',
+      'Total duration: invalid\nTotal duration: 742737ms'),
+    canonicalCounts.replace('Total duration: 742737ms',
+      'Total duration: 742737ms\nTotal duration: invalid'),
+    canonicalCounts.replace('Skipped checks: 5\nTotal duration: 742737ms',
+      'Total duration: 742737ms\nSkipped checks: 5'),
+  ]) {
+    await fs.writeFile(logPath, incomplete);
+    assert.equal((await summarizeTestLog({path:logPath,exitCode:0})).countsComplete,
+      false, 'Missing, duplicated, malformed, or misplaced duration must fail closed');
   }
   await fs.writeFile(logPath, canonicalCounts);
   assert.equal((await summarizeTestLog({path:logPath,exitCode:0})).countsComplete,true);
