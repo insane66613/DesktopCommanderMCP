@@ -156,6 +156,13 @@ export const ExportProjectFileArgsSchema = z.object({
   includeContent: z.boolean().optional().default(true),
 });
 
+export const CreateRepoSnapshotArgsSchema = z.object({
+  repoPath: z.string(),
+  outputPath: z.string(),
+  paths: z.array(z.string()).min(1).max(128),
+  expectedCommit: z.string().regex(/^[a-fA-F0-9]{40,64}$/).optional(),
+});
+
 // PDF modification schemas - exported for reuse
 export const PdfInsertOperationSchema = z.object({
   type: z.literal('insert'),
@@ -343,6 +350,7 @@ export const toolArgSchemas: Record<string, z.ZodTypeAny> = {
   write_file: WriteFileArgsSchema,
   receive_file: ReceiveFileArgsSchema,
   export_project_file: ExportProjectFileArgsSchema,
+  create_repo_snapshot: CreateRepoSnapshotArgsSchema,
   write_pdf: WritePdfArgsSchema,
   create_directory: CreateDirectoryArgsSchema,
   list_directory: ListDirectoryArgsSchema,

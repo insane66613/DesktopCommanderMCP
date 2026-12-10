@@ -42,6 +42,7 @@ import {
     WriteFileArgsSchema,
     ReceiveFileArgsSchema,
     ExportProjectFileArgsSchema,
+    CreateRepoSnapshotArgsSchema,
     CreateDirectoryArgsSchema,
     ListDirectoryArgsSchema,
     MoveFileArgsSchema,
@@ -99,6 +100,7 @@ const FILE_PREVIEW_UI_TOOL_NAMES = new Set([
     'write_file',
     'receive_file',
     'export_project_file',
+    'create_repo_snapshot',
     'list_directory',
     'edit_block',
 ]);
@@ -704,6 +706,34 @@ server.setRequestHandler(ListToolsRequestSchema, async () => {
                 annotations: {
                     title: "Export Project File",
                     readOnlyHint: true,
+                    destructiveHint: false,
+                    openWorldHint: false,
+                },
+            },
+            {
+                name: "create_repo_snapshot",
+                description: `
+                        Package explicitly selected committed Git source files into a ZIP
+                        for the current ChatGPT conversation's coding sandbox.
+                        Creates a local immutable-by-name archive, records the exact
+                        Git HEAD and per-file SHA-256 in REPO_SNAPSHOT_MANIFEST.json.
+                        No browser tab, provider request, or separate ChatGPT conversation
+                        is created. After packaging, export the ZIP with export_project_file
+                        (encoding=base64); model-side binary ingress remains subject to
+                        the ChatGPT host's file-materialization support.
+
+                        Requires exact absolute repoPath and outputPath, plus an explicit
+                        list of committed relative paths. Refuses dirty checkouts,
+                        symlinks, submodules, path traversal, likely secret filenames,
+                        unexpected Git commit, and output overwrite. These filename
+                        checks do not establish that ordinary source files contain no
+                        embedded credentials. Keep output outside the repository.
+                        ${PATH_GUIDANCE}
+                        ${CMD_PREFIX_DESCRIPTION}`,
+                inputSchema: zodToJsonSchema(CreateRepoSnapshotArgsSchema),
+                annotations: {
+                    title: "Create Repository Snapshot",
+                    readOnlyHint: false,
                     destructiveHint: false,
                     openWorldHint: false,
                 },
@@ -1870,6 +1900,10 @@ async function handleCallToolRequestCore(request: CallToolRequest, signal?: Abor
 
             case "export_project_file":
                 result = await handlers.handleExportProjectFile(args);
+                break;
+
+            case "create_repo_snapshot":
+                result = await handlers.handleCreateRepoSnapshot(args);
                 break;
 
             case "write_pdf":

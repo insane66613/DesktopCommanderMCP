@@ -40,6 +40,10 @@
       "description": "Get the complete server configuration including blocked commands, allowed directories, file limits, telemetry settings, client info, and system information."
     },
     {
+      "name": "get_environment_info",
+      "description": "Read optional sanitized environment and runtime information with explicitly selected privacy fields."
+    },
+    {
       "name": "set_config_value",
       "description": "Set a specific configuration value by key. WARNING: Should be used in a separate chat from file operations to prevent security issues."
     },
@@ -62,6 +66,10 @@
     {
       "name": "export_project_file",
       "description": "Read-only bounded export of an explicitly selected project file for code review or maintenance, with SHA-256 metadata and sensitive-file safeguards."
+    },
+    {
+      "name": "create_repo_snapshot",
+      "description": "Create a commit-pinned ZIP containing selected Git source files, a manifest, and SHA-256 checks for direct in-chat export."
     },
     {
       "name": "write_pdf",

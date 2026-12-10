@@ -32,6 +32,7 @@ import {
     WriteFileArgsSchema,
     ReceiveFileArgsSchema,
     ExportProjectFileArgsSchema,
+    CreateRepoSnapshotArgsSchema,
     CreateDirectoryArgsSchema,
     ListDirectoryArgsSchema,
     MoveFileArgsSchema,
@@ -43,6 +44,7 @@ import os from 'os';
 import { createHash } from 'crypto';
 import { writeFile as writeBinaryFile } from 'node:fs/promises';
 import { downloadReceivedFile } from '../utils/receive-download.js';
+import { createRepoSnapshot } from '../utils/repo-snapshot.js';
 import { resolvePreviewFileType } from '../ui/file-preview/shared/preview-file-types.js';
 
 /**
@@ -520,6 +522,43 @@ export async function handleReceiveFile(args: unknown, signal?: AbortSignal): Pr
     } catch (error) {
         const errorMessage = error instanceof Error ? error.message : String(error);
         return createErrorResponse(errorMessage);
+    }
+}
+
+export async function handleCreateRepoSnapshot(args: unknown): Promise<ServerResult> {
+    try {
+        const parsed = CreateRepoSnapshotArgsSchema.parse(args);
+        const repoPath = await validatePath(parsed.repoPath);
+        const outputPath = await validatePath(parsed.outputPath);
+        const config = await configManager.getConfig();
+        for (const sourcePath of parsed.paths) {
+            const decision = evaluateSensitiveProjectFileAccess({
+                basename: path.posix.basename(sourcePath),
+                policy: typeof config.sensitiveProjectFilePolicy === 'string'
+                    ? config.sensitiveProjectFilePolicy : DEFAULT_SENSITIVE_PROJECT_FILE_POLICY,
+                explicitOverride: false,
+                extraPatterns: Array.isArray(config.sensitiveProjectFileExtraPatterns)
+                    ? config.sensitiveProjectFileExtraPatterns.filter(
+                        (value): value is string => typeof value === 'string') : [],
+                allowedPatterns: Array.isArray(config.sensitiveProjectFileAllowedPatterns)
+                    ? config.sensitiveProjectFileAllowedPatterns.filter(
+                        (value): value is string => typeof value === 'string')
+                    : [...DEFAULT_SENSITIVE_PROJECT_FILE_ALLOWED_PATTERNS],
+            });
+            if (!decision.allowed) {
+                throw new Error('Sensitive source path rejected by DeskCommand export policy');
+            }
+        }
+        const snapshot = await createRepoSnapshot({
+            repoPath, outputPath, paths: parsed.paths, expectedCommit: parsed.expectedCommit,
+        });
+        return {
+            content: [{ type: 'text', text: 'Created commit-bound repository snapshot ' +
+                snapshot.filePath + ' sha256=' + snapshot.sha256 }],
+            structuredContent: { ...snapshot, success: true },
+        };
+    } catch (error) {
+        return createErrorResponse(error instanceof Error ? error.message : String(error));
     }
 }
 
