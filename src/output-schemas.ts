@@ -256,6 +256,23 @@ export const OUTPUT_SCHEMAS: Record<string, JsonSchema> = {
     },
     additionalProperties: true,
   },
+  query_context_index: {
+    type: 'object',
+    required: ['success', 'mode', 'repository', 'commit', 'graphSha256',
+      'discoveryOnly', 'exactSourceNotReturned'],
+    properties: {
+      success: { type: 'boolean', const: true },
+      mode: { type: 'string', enum: ['graph', 'context'] },
+      repository: { type: 'string' }, commit: { type: 'string' },
+      graphSha256: { type: 'string' }, indexTime: { type: ['string', 'null'] },
+      discoveryOnly: { type: 'boolean', const: true },
+      exactSourceNotReturned: { type: 'boolean', const: true },
+      matches: { type: 'array', items: { type: 'object', additionalProperties: true } },
+      context: { type: 'string' }, contextSha256: { type: 'string' },
+      contextStoreManifestSha256: { type: 'string' },
+      contextBytes: { type: 'integer' }, truncated: { type: 'boolean' },
+    }, additionalProperties: true,
+  },
   summarize_test_log: {
     type: 'object', required: ['success', 'logBytes', 'logTruncated', 'exitCode',
       'passed', 'failed', 'skipped', 'diagnostics', 'countsComplete'],

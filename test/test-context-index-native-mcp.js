@@ -40,6 +40,9 @@ try {
   const tools=await client.listTools();
   const listed=tools.tools.find(t=>t.name==='query_context_index');
   assert.ok(listed,'Context query must be available through native MCP');
+  assert.equal(listed.inputSchema?.type,'object');
+  assert.equal(listed.outputSchema?.type,'object',
+    'Native clients require a JSON-object context outputSchema');
   const found=await client.callTool({name:'query_context_index',arguments:{
     repository:'aigentai',mode:'graph',query:'locateProvider',maxResults:2}});
   assert.equal(found.isError,undefined,JSON.stringify(found).slice(0,1800));
