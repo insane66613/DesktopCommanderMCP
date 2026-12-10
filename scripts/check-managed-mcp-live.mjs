@@ -17,7 +17,9 @@ const override = process.env.DESKCOMMAND_LIVE_EXPECTED_CWD;
 function attestInstalledRoot() {
   const command = [
     "$ErrorActionPreference = 'Stop'",
-    "$r = & 'X:/Code/sanity-cloud-ai-portal/scripts/Assert-DesktopCommanderReleaseIntegrity.ps1' -InstallDir 'X:/Code/DesktopCommanderMCP' -ReleaseRoot 'X:/MCP/releases'",
+    // Resolve the independently pinned *deployed* Portal verifier; the mutable
+    // source checkout does not resolve the runtime trust-catalog deployment root.
+    "$r = & 'X:/Deployments/SanityCloudPortal/portal-0e49ad0/scripts/Assert-DesktopCommanderReleaseIntegrity.ps1' -InstallDir 'X:/Code/DesktopCommanderMCP' -ReleaseRoot 'X:/MCP/releases'",
     "if ($r.Verified -ne $true) { throw 'Installed release not verified' }",
     '[Console]::Out.Write([string]$r.ReleaseDirectory)',
   ].join('; ');
@@ -44,6 +46,8 @@ const expected = new Set([
   'read_process_output', 'interact_with_process', 'force_terminate',
   'list_sessions', 'list_processes', 'kill_process', 'get_usage_stats',
   'get_recent_tool_calls', 'give_feedback_to_desktop_commander', 'get_prompts',
+  'inspect_repo_identity', 'stage_repo_patch', 'inspect_source_batch',
+  'summarize_test_log', 'get_coding_efficiency',
 ]);
 
 function localMcpUrl(raw) {
@@ -90,7 +94,7 @@ for (const rawTarget of targets) {
     await client.connect(transport, { timeout: 15000 });
     const listed = await client.listTools(undefined, { timeout: 15000 });
     // The managed release has a fixed complete tool inventory. Never mistake
-    // a valid first page for an exact complete 29-tool inventory.
+    // a valid first page for the exact complete expected-tool inventory.
     if (listed.nextCursor) {
       throw new Error('tool discovery was paginated; refusing incomplete inventory');
     }
@@ -111,7 +115,7 @@ for (const rawTarget of targets) {
         normalizeCwd(identity.cwd) !== normalizeCwd(expectedRoot)) {
       throw new Error('managed process identity mismatch: expected cwd=' + expectedRoot);
     }
-    console.log('PASS ' + label + ': 29 distinct tools, pid=' + identity.pid +
+    console.log('PASS ' + label + ': ' + expected.size + ' distinct tools, pid=' + identity.pid +
       ', cwd=' + identity.cwd);
   } catch (error) {
     failures++;

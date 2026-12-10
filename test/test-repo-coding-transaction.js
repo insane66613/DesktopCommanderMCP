@@ -71,7 +71,32 @@ try {
     stagingPath: path.join(base, 'stage-escape'),
     expectedPatchSha256: sha256(unsafePatch),
     allowedPaths: ['../escape.ts'] }), /safe|allowed/i);
-  console.log('PASS repo coding transaction: identity, commit, branch, SHA, paths, staged diff, source isolation, dirty-state rejection');
+  // Git mode-only changes can bypass content allowlists unless explicitly rejected.
+  // Exercise both mode directions, mode-only and content-plus-mode patches.
+  const diffHeader = 'diff --git a/src/main.ts b/src/main.ts\n';
+  for (const [label, fromMode, toMode] of [
+    ['up', '100644', '100755'],
+    ['down', '100755', '100644'],
+  ]) {
+    const modeLines = 'old mode ' + fromMode + '\nnew mode ' + toMode + '\n';
+    const cases = [
+      ['mode-only-' + label, diffHeader + modeLines],
+      ['combined-' + label, patch.toString('utf8').replace(
+        /^(diff --git [^\r\n]+\r?\n)/, '$1' + modeLines)],
+    ];
+    for (const [name, unsafe] of cases) {
+      const bytes = Buffer.from(unsafe, 'utf8');
+      await fs.writeFile(patchPath, bytes);
+      const candidate = path.join(base, 'stage-' + name);
+      await assert.rejects(() => stageRepoPatch({
+        ...request, stagingPath: candidate, expectedPatchSha256: sha256(bytes),
+      }), /mode changes/);
+      assert.equal(await fs.stat(candidate).catch(() => null), null,
+        'Rejected mode patch must not create a worktree: ' + name);
+    }
+  }
+  assert.equal((await inspectRepoIdentity(repo)).clean, true);
+  console.log('PASS repo coding transaction: identity, commit, branch, SHA, paths, mode-change refusal, staged diff, source isolation, dirty-state rejection');
 } finally {
   // Only fixture-owned, uniquely generated test directories are removed.
   await fs.rm(base, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });

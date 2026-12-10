@@ -107,8 +107,8 @@ function allowedPatchPaths(bytes: Buffer, allowedPaths: string[]): string[] {
   if (Buffer.compare(Buffer.from(patch, 'utf8'), bytes) !== 0 || patch.includes('\0')) {
     throw new Error('Patch must be UTF-8 text');
   }
-  if (/^(?:new file mode|deleted file mode|rename (?:from|to)|copy (?:from|to)|GIT binary patch|Binary files )/m.test(patch)) {
-    throw new Error('Only regular-file modifications are supported; no adds, deletions, renames or binary data');
+  if (/^(?:old mode|new mode|new file mode|deleted file mode|rename (?:from|to)|copy (?:from|to)|GIT binary patch|Binary files )/m.test(patch)) {
+    throw new Error('Only regular-file content modifications are supported; no mode changes, adds, deletions, renames or binary data');
   }
   if (/^(?:---|\+\+\+) \/dev\/null$/m.test(patch)) {
     throw new Error('File additions and deletions are not supported');
@@ -156,11 +156,14 @@ export async function stageRepoPatch(input: StageRepoPatchInput): Promise<StageR
     throw new Error('Patch SHA-256 mismatch');
   }
   const changedPaths = allowedPatchPaths(patch, input.allowedPaths);
+  const sourceModes = new Map<string, string>();
   for (const name of changedPaths) {
     const entry = gitText(source.repoPath, ['ls-tree', source.commit, '--', name]);
-    if (!/^(100644|100755) blob [a-f0-9]+	/.test(entry)) {
+    const record = /^(100644|100755) blob [a-f0-9]{40,64}\t(.+)$/.exec(entry);
+    if (!record || record[2] !== name) {
       throw new Error('Requested patch path is not a committed regular file: ' + name);
     }
+    sourceModes.set(name, record[1]);
   }
   const stagePath = path.resolve(input.stagingPath);
   const parent = await realpath(path.dirname(stagePath));
@@ -196,6 +199,13 @@ export async function stageRepoPatch(input: StageRepoPatchInput): Promise<StageR
   if (stagedPaths.length !== changedPaths.length
     || stagedPaths.some((name, i) => name !== changedPaths[i])) {
     throw new Error('Staged path set mismatch: isolated worktree retained for inspection');
+  }
+  for (const name of changedPaths) {
+    const indexed = gitText(actualStage, ['ls-files', '--stage', '--', name]);
+    const entry = /^(100644|100755) [a-f0-9]{40,64} 0\t(.+)$/.exec(indexed);
+    if (!entry || entry[2] !== name || entry[1] !== sourceModes.get(name)) {
+      throw new Error('Staged Git file mode differs from pinned source; isolated worktree retained for inspection');
+    }
   }
   return { success: true, source, stagedWorktree: actualStage, stagedCommit: source.commit,
     patchSha256: sha256(patch), changedPaths,

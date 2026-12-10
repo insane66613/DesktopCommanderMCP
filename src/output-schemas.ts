@@ -237,10 +237,10 @@ export const OUTPUT_SCHEMAS: Record<string, JsonSchema> = {
     required: ['success', 'source', 'stagedWorktree', 'stagedCommit', 'patchSha256',
       'changedPaths', 'stagedDiffSha256', 'published'],
     properties: {
-      success: { type: 'boolean' }, source: { type: 'object', additionalProperties: true },
+      success: { type: 'boolean', const: true }, source: { type: 'object', additionalProperties: true },
       stagedWorktree: { type: 'string' }, stagedCommit: { type: 'string' },
       patchSha256: { type: 'string' }, changedPaths: { type: 'array', items: { type: 'string' } },
-      stagedDiffSha256: { type: 'string' }, published: { type: 'boolean' },
+      stagedDiffSha256: { type: 'string' }, published: { type: 'boolean', const: false },
     },
     additionalProperties: true,
   },

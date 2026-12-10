@@ -48,6 +48,10 @@ try {
     assert.ok(tool, 'Missing native MCP tool: ' + name);
     assert.equal(tool.inputSchema?.type, 'object');
     assert.equal(tool.outputSchema?.type, 'object');
+    if (name === 'stage_repo_patch') {
+      assert.equal(tool.outputSchema.properties?.success?.const, true);
+      assert.equal(tool.outputSchema.properties?.published?.const, false);
+    }
   }
   const identity = await client.callTool({ name: 'inspect_repo_identity',
     arguments: { repoPath: repo } });

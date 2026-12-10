@@ -15,7 +15,7 @@ Status: candidate source only. This document does not attest a production deploy
 
 ## Security and limits
 
-- The stage tool rejects dirty or stale sources, mismatched branches, patch hashes, uncommitted paths, file creation/deletion/rename, symlinks and nontextual/binary patches. It changes only a newly created detached worktree and leaves the source checkout alone.
+- The stage tool rejects dirty or stale sources, mismatched branches, patch hashes, uncommitted paths, file creation/deletion/rename, mode changes (including 100644/100755), symlinks and nontextual/binary patches. It compares the staged index mode to the pinned Git source mode as defense in depth, changes only a newly created detached worktree and leaves the source checkout alone.
 - A partially failed stage may leave that **new** worktree for review; no automatic destructive Git cleanup runs.
 - Source-batch reads pull committed Git blobs, not uncommitted working-tree content; sensitive-file patterns and Desktop Commander's export policy are enforced. Original source files remain unchanged.
 - Source-batch reads are limited to 20 slices, at most 500 lines per slice, 16 KiB selected UTF-8 text and 4,000 estimated tokens. Whole MCP response output is also checked against the 32 KiB budget.
