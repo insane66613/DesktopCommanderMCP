@@ -126,6 +126,24 @@ try {
   assert.equal((await summarizeTestLog({path:logPath,exitCode:0})).countsComplete,false,'malformed delimiter duplicates');
   await fs.writeFile(logPath, structured.replace('Overall Results:','Overall Results:\nOverall Results:'));
   assert.equal((await summarizeTestLog({path:logPath,exitCode:0})).countsComplete,false,'duplicate authoritative section');
+  for (const duplicateHeading of [
+    'overall results:', 'OVERALL RESULTS:', 'Overall results:',
+    'Overall Results :', '✓ Overall Results:'
+  ]) {
+    await fs.writeFile(logPath, structured.replace('Overall Results:', 'Overall Results:\n' + duplicateHeading));
+    const duplicate = await summarizeTestLog({path:logPath,exitCode:0});
+    assert.equal(duplicate.countsComplete,false,'duplicate/malformed overall heading ' + duplicateHeading);
+  }
+  for (const singleHeading of ['overall results:', 'OVERALL RESULTS:']) {
+    await fs.writeFile(logPath, structured.replace('Overall Results:', singleHeading));
+    const unique = await summarizeTestLog({path:logPath,exitCode:0});
+    assert.deepEqual([unique.passed,unique.failed,unique.skipped,unique.countsComplete],[262,0,5,true]);
+  }
+  await fs.writeFile(logPath, structured.replace('Overall Results:', 'Overall Results :'));
+  assert.equal((await summarizeTestLog({path:logPath,exitCode:0})).countsComplete,false,'malformed unique heading');
+  await fs.writeFile(logPath, structured.replace('⚠️ Skipped checks: 5',
+    '⚠️ Skipped checks: 5\n⚠️Skipped checks: unknown'));
+  assert.equal((await summarizeTestLog({path:logPath,exitCode:0})).countsComplete,false,'unspaced malformed prefix');
   console.log('PASS bounded Git source inspection, duplicate detection, SHA-256, budget enforcement, secret rejection, structured test logs');
 } finally {
   await fs.rm(dir, { recursive: true, force: true });

@@ -197,17 +197,21 @@ export async function summarizeTestLog(input: TestLogSummaryInput) {
     const allRows = block.split('\n').map(line => line.trim());
     // The actual runner has a later "Skipped Checks:" heading for prose.
     // Limit authoritative numeric rows to Overall Results / Total duration.
-    const overviewCount = allRows.filter(row => row === 'Overall Results:').length;
-    const start = overviewCount === 1 ? allRows.findIndex(row => row === 'Overall Results:') + 1 : 0;
-    const region = overviewCount > 1 ? [] : allRows.slice(start);
-    const durationIndex = region.findIndex(row => /^Total duration:\s*\d+/.test(row));
+    const overviewIndexes: number[] = [];
+    allRows.forEach((row, index) => {
+      if (/(?:^|[^A-Za-z0-9])Overall Results(?=[^A-Za-z0-9]|$)/i.test(row)) overviewIndexes.push(index);
+    });
+    const region = overviewIndexes.length === 0 ? allRows
+      : overviewIndexes.length === 1 && /^Overall Results:$/i.test(allRows[overviewIndexes[0]])
+        ? allRows.slice(overviewIndexes[0] + 1) : [];
+    const durationIndex = region.findIndex(row => /^Total duration:\s*\d+/i.test(row));
     const rows = durationIndex >= 0 ? region.slice(0, durationIndex + 1) : region;
     // Windows consoles can decode UTF-8 status bytes using OEM CP437.
     const prefix = '(?:\u2713|\u2717|\u26A0\uFE0F?|\u0393\u00A3\u00F4|\u0393\u00A3\u00F9|\u0393\u00DC\u00E1\u2229\u2555\u00C5)';
     const label = (name: string): number | null => {
       // Count any occurrence of this label before parsing its numeric value.
       // A valid line plus a malformed duplicate must never be called complete.
-      const occurrence = new RegExp('(?:^|\\s)' + name + '(?=\\W|$)', 'i');
+      const occurrence = new RegExp('(?:^|[^A-Za-z0-9])' + name + '(?=\\W|$)', 'i');
       const candidates = rows.filter(row => occurrence.test(row));
       if (candidates.length !== 1) return null;
       const numeric = new RegExp('^(?:' + prefix + '\\s+)?' + name + ':\\s*(\\d+)$');
