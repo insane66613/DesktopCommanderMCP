@@ -72,8 +72,16 @@ const client = new Client({name:'environment-info-test',version:'1.0.0'}, {capab
 try {
   await client.connect(transport,{timeout:30000});
   const listed = (await client.listTools()).tools;
+  for (const advertised of listed) {
+    assert.equal(advertised.outputSchema?.type, 'object',
+      `Advertised tool ${advertised.name} is missing a JSON-object outputSchema`);
+  }
   const tool = listed.find(item => item.name === 'get_environment_info');
   assert.ok(tool,'new environment tool must be discoverable via tools/list');
+  assert.deepEqual(tool.outputSchema.required, ['capturedAt', 'runtime', 'process', 'system']);
+  assert.equal(tool.outputSchema.properties.runtime.type, 'object');
+  assert.equal(tool.outputSchema.properties.process.type, 'object');
+  assert.equal(tool.outputSchema.properties.system.type, 'object');
   assert.ok(tool.inputSchema?.properties?.includePaths,
     'sensitive diagnostic paths must be behind the explicit includePaths option');
   assert.ok(tool.inputSchema?.properties?.includeHardware);
@@ -86,6 +94,12 @@ try {
   const text = result.content.find(item => item.type === 'text')?.text ?? '';
   assert.doesNotMatch(text,/NEVER_DISCLOSE_ENV_SECRET_20261128/);
   const parsed = JSON.parse(text);
+  assert.deepEqual(result.structuredContent, parsed,
+    'environment structuredContent must match its text fallback');
+  for (const field of tool.outputSchema.required) {
+    assert.ok(Object.hasOwn(result.structuredContent, field),
+      `environment response is missing outputSchema field ${field}`);
+  }
   assert.ok(parsed.process.pid > 0);
   assert.ok(parsed.system.cpuCount > 0);
   assert.ok(parsed.process.parentPid > 0);

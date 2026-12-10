@@ -36,7 +36,13 @@ try {
   });
   await client.connect(transport);
   const tools = await client.listTools();
-  assert.ok(tools.tools.some(t => t.name === 'create_repo_snapshot'));
+  const snapshotTool = tools.tools.find(t => t.name === 'create_repo_snapshot');
+  assert.ok(snapshotTool, 'repository ZIP tool must be discoverable');
+  assert.equal(snapshotTool.outputSchema?.type, 'object');
+  assert.deepEqual(snapshotTool.outputSchema.required, [
+    'filePath', 'sha256', 'byteCount', 'sourceCommit', 'fileCount',
+    'manifestName', 'transferMode', 'success',
+  ]);
   const result = await client.callTool({
     name: 'create_repo_snapshot',
     arguments: { repoPath: repo, outputPath: out, paths: ['src/a.ts'], expectedCommit: commit },
@@ -47,6 +53,14 @@ try {
   assert.equal(resource.mimeType, 'application/zip');
   assert.equal(result.structuredContent.transferMode, 'mcp_resource_link');
   assert.equal(result.structuredContent.sha256.length, 64);
+  for (const field of snapshotTool.outputSchema.required) {
+    assert.ok(Object.hasOwn(result.structuredContent, field),
+      `native snapshot missing declared outputSchema field ${field}`);
+  }
+  assert.equal(result.structuredContent.fileCount, 1);
+  assert.equal(result.structuredContent.sourceCommit, commit);
+  assert.equal(result.structuredContent.manifestName, 'REPO_SNAPSHOT_MANIFEST.json');
+  assert.equal(result.structuredContent.success, true);
   assert.equal(result.structuredContent.resourceUri, undefined,
     'model-visible structured content must not duplicate opaque bearer URI');
   assert.equal(result.content.some(item => item.type === 'image' || item.type === 'resource'), false);
