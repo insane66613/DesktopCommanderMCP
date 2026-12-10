@@ -56,12 +56,16 @@ try {
   assert.ok(b.transport.sessionId);
   assert.notEqual(a.transport.sessionId,b.transport.sessionId);
   const [at,bt] = await Promise.all([a.client.listTools(),b.client.listTools()]);
-  assert.equal(at.tools.length,29);
-  assert.equal(bt.tools.length,29);
+  const expectedToolCount = 30;
+  for (const {tools} of [at, bt]) {
+    assert.equal(tools.length, expectedToolCount);
+    const viewRange = tools.find(tool => tool.name === 'read_file')?.inputSchema?.properties?.view_range;
+    assert.equal(viewRange?.items?.type, 'integer');
+  }
   const [sameSessionTools,sameSessionPrompt] = await Promise.all([
     a.client.listTools(),a.client.listPrompts(),
   ]);
-  assert.equal(sameSessionTools.tools.length,29);
+  assert.equal(sameSessionTools.tools.length, expectedToolCount);
   assert.ok(Array.isArray(sameSessionPrompt.prompts));
   const [ae,be] = await Promise.all([
     a.client.callTool({name:'get_environment_info',arguments:{}}),
@@ -98,7 +102,7 @@ try {
   await a.client.close();
   await waitForExit(ae.structuredContent.process.pid);
   const after = await b.client.listTools();
-  assert.equal(after.tools.length,29);
+  assert.equal(after.tools.length, expectedToolCount);
   const closed = await fetch(url,{method:'POST',headers:{
     'content-type':'application/json','mcp-session-id':oldId},
     body:JSON.stringify({jsonrpc:'2.0',id:8,method:'tools/list',params:{}})});
@@ -108,7 +112,7 @@ try {
   await waitForExit(be.structuredContent.process.pid);
   const done = await (await fetch(healthUrl)).json();
   assert.equal(done.sessions,0);
-  console.log('PASS: two real SDK clients, 29 tools each, concurrent calls, distinct sessions, capacity, cleanup and isolation');
+  console.log('PASS: two real SDK clients, 30 tools each, concurrent calls, distinct sessions, capacity, cleanup and isolation');
 } catch (error) {
   console.error('FAIL: '+error.stack);
   process.exitCode = 1;

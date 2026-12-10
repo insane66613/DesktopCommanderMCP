@@ -37,7 +37,7 @@ import {
     ForceTerminateArgsSchema,
     ListSessionsArgsSchema,
     KillProcessArgsSchema,
-    ReadFileArgsSchema,
+    ReadFileToolInputSchema,
     ReadMultipleFilesArgsSchema,
     WriteFileArgsSchema,
     ReceiveFileArgsSchema,
@@ -501,7 +501,7 @@ server.setRequestHandler(ListToolsRequestSchema, async () => {
 
                         ${PATH_GUIDANCE}
                         ${CMD_PREFIX_DESCRIPTION}`,
-                inputSchema: zodToJsonSchema(ReadFileArgsSchema),
+                inputSchema: zodToJsonSchema(ReadFileToolInputSchema),
                 _meta: buildUiToolMeta(FILE_PREVIEW_RESOURCE_URI, true, showReadFilePreview),
                 annotations: {
                     title: "Read File or URL",

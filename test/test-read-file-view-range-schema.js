@@ -16,16 +16,16 @@ async function run() {
     assert.equal(schema.type, 'array');
     assert.equal(schema.minItems, 2);
     assert.equal(schema.maxItems, 2);
-    assert.ok(Array.isArray(schema.items));
-    assert.equal(schema.items.length, 2);
-    assert.equal(schema.items[0].type, 'integer');
-    assert.equal(schema.items[0].minimum, 1);
-    assert.equal(schema.items[1].type, 'integer');
-    assert.equal(schema.items[1].minimum, -1);
+    assert.deepEqual(schema.items, {
+      type: 'integer',
+      minimum: -1,
+      maximum: Number.MAX_SAFE_INTEGER,
+    });
+    assert.match(schema.description, /Start is at least 1; end is -1 or at least start/);
+    assert.ok(!read.inputSchema.required.includes('view_range'));
     assert.match(read.description, /view_range/);
     assert.match(read.description, /Cannot be combined with offset or length/);
-    console.log('PASS: MCP ListTools exports fixed-size, bounded read_file view_range tuple');
-    console.log('NOTE: end>=start is enforced by the runtime Zod refine rule');
+    console.log('PASS: MCP ListTools exports a fixed-length integer array for read_file view_range');
   } finally {
     await closeClient(client);
   }

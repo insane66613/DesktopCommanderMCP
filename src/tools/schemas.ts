@@ -117,6 +117,15 @@ export const ReadFileArgsSchema = z.object({
   origin: z.enum(['ui', 'llm']).optional(),
 });
 
+// Use one item schema for tool discovery clients that reject positional
+// tuple schemas. The read handler still enforces each position and its order.
+export const ReadFileToolInputSchema = ReadFileArgsSchema.extend({
+  view_range: z.array(z.number().int().min(-1).max(Number.MAX_SAFE_INTEGER))
+    .length(2)
+    .describe('Inclusive [start, end] line numbers. Start is at least 1; end is -1 or at least start.')
+    .optional(),
+});
+
 export const ReadMultipleFilesArgsSchema = z.object({
   paths: z.array(z.string()),
 });
