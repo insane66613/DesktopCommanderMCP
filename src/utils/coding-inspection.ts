@@ -194,18 +194,33 @@ export async function summarizeTestLog(input: TestLogSummaryInput) {
   const summaryIndex = tail.lastIndexOf('===== TEST SUMMARY =====');
   if (summaryIndex >= 0) {
     const block = tail.slice(summaryIndex);
-    const label = (name: string) => {
-      const rows = block.split('\n').map(line => line.trim());
-      // Windows consoles can decode UTF-8 status bytes with OEM CP437.
-      // Match only the actual status glyphs and their observed CP437 forms.
-      const prefix = '(?:\u2713|\u2717|\u26A0\uFE0F?|\u0393\u00A3\u00F4|\u0393\u00A3\u00F9|\u0393\u00DC\u00E1\u2229\u2555\u00C5)';
-      const matches = rows.map(line => line.match(new RegExp('^(?:' + prefix + '\\s+)?' + name + ':\\s*(\\d+)$'))).filter(Boolean);
-      return matches.length === 1 ? Number(matches[0]![1]) : null;
+    const allRows = block.split('\n').map(line => line.trim());
+    // The actual runner has a later "Skipped Checks:" heading for prose.
+    // Limit authoritative numeric rows to Overall Results / Total duration.
+    const overviewCount = allRows.filter(row => row === 'Overall Results:').length;
+    const start = overviewCount === 1 ? allRows.findIndex(row => row === 'Overall Results:') + 1 : 0;
+    const region = overviewCount > 1 ? [] : allRows.slice(start);
+    const durationIndex = region.findIndex(row => /^Total duration:\s*\d+/.test(row));
+    const rows = durationIndex >= 0 ? region.slice(0, durationIndex + 1) : region;
+    // Windows consoles can decode UTF-8 status bytes using OEM CP437.
+    const prefix = '(?:\u2713|\u2717|\u26A0\uFE0F?|\u0393\u00A3\u00F4|\u0393\u00A3\u00F9|\u0393\u00DC\u00E1\u2229\u2555\u00C5)';
+    const label = (name: string): number | null => {
+      // Count any occurrence of this label before parsing its numeric value.
+      // A valid line plus a malformed duplicate must never be called complete.
+      const occurrence = new RegExp('(?:^|\\s)' + name + '(?=\\W|$)', 'i');
+      const candidates = rows.filter(row => occurrence.test(row));
+      if (candidates.length !== 1) return null;
+      const numeric = new RegExp('^(?:' + prefix + '\\s+)?' + name + ':\\s*(\\d+)$');
+      const match = numeric.exec(candidates[0]);
+      if (!match) return null;
+      const value = Number(match[1]);
+      return Number.isSafeInteger(value) && value >= 0 ? value : null;
     };
     const total = label('Total tests');
     const p = label('Passed'), f = label('Failed'), k = label('Skipped checks');
     passed = null; failed = null; skipped = null;
-    if (total !== null && p !== null && f !== null && k !== null && p + f === total) {
+    if (total !== null && p !== null && f !== null && k !== null
+        && Number.isSafeInteger(p + f) && p + f === total) {
       passed = p; failed = f; skipped = k;
     }
   }

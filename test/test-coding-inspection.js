@@ -88,6 +88,44 @@ try {
     assert.equal(candidate.countsComplete,false,kind);
     assert.equal(candidate.skipped,null,kind);
   }
+  const structured = [
+    '===== TEST SUMMARY =====','Overall Results:','Total tests: 262',
+    '✓ Passed: 262','✗ Failed: 0','⚠️ Skipped checks: 5',
+    'Total duration: 742737ms','Skipped Checks:','⚠️ example skip detail'
+  ].join('\n') + '\n';
+  await fs.writeFile(logPath, structured);
+  const structuredOK = await summarizeTestLog({path:logPath,exitCode:0});
+  assert.deepEqual([structuredOK.passed,structuredOK.failed,structuredOK.skipped,structuredOK.countsComplete],[262,0,5,true]);
+  const labels = [
+    ['Total tests: 262','Total tests: unknown'],
+    ['✓ Passed: 262','Passed: invalid'],
+    ['✗ Failed: 0','Failed: invalid'],
+    ['⚠️ Skipped checks: 5','Skipped checks: unknown'],
+  ];
+  for (const [good, bad] of labels) {
+    for (const combination of [good + '\n' + bad, bad + '\n' + good, bad + '\n' + bad]) {
+      await fs.writeFile(logPath, structured.replace(good, combination));
+      const ambiguous = await summarizeTestLog({path:logPath,exitCode:0});
+      assert.equal(ambiguous.countsComplete,false,good + ' + ' + bad);
+    }
+  }
+  const huge = '9'.repeat(400);
+  for (const [good, malformed] of [
+    ['Total tests: 262', 'Total tests: ' + huge],
+    ['✓ Passed: 262', 'Passed: ' + huge],
+    ['✗ Failed: 0', 'Failed: ' + huge],
+    ['⚠️ Skipped checks: 5', 'Skipped checks: ' + huge],
+  ]) {
+    await fs.writeFile(logPath, structured.replace(good, malformed));
+    const overflow = await summarizeTestLog({path:logPath,exitCode:0});
+    assert.equal(overflow.countsComplete,false,good + ' oversized');
+  }
+  await fs.writeFile(logPath, structured.replace('Total tests: 262','Total tests: ' + huge).replace('✓ Passed: 262','Passed: ' + huge));
+  assert.equal((await summarizeTestLog({path:logPath,exitCode:0})).countsComplete,false,'Infinity + 0 equals Infinity must not be accepted');
+  await fs.writeFile(logPath, structured.replace('⚠️ Skipped checks: 5','Skipped checks: 5\nSkipped checks : unknown'));
+  assert.equal((await summarizeTestLog({path:logPath,exitCode:0})).countsComplete,false,'malformed delimiter duplicates');
+  await fs.writeFile(logPath, structured.replace('Overall Results:','Overall Results:\nOverall Results:'));
+  assert.equal((await summarizeTestLog({path:logPath,exitCode:0})).countsComplete,false,'duplicate authoritative section');
   console.log('PASS bounded Git source inspection, duplicate detection, SHA-256, budget enforcement, secret rejection, structured test logs');
 } finally {
   await fs.rm(dir, { recursive: true, force: true });
