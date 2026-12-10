@@ -42,6 +42,7 @@ try {
   });
   await client.connect(transport);
   const listed = await client.listTools();
+  assert.equal(listed.tools.length, 35, 'MCP release inventory must include existing snapshot and five new tools');
   for (const name of ['inspect_repo_identity', 'stage_repo_patch', 'inspect_source_batch',
     'summarize_test_log', 'get_coding_efficiency']) {
     const tool = listed.tools.find(t => t.name === name);

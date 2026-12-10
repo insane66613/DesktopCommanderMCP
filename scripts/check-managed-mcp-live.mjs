@@ -39,7 +39,7 @@ try {
 const expected = new Set([
   'get_environment_info', 'get_config', 'set_config_value',
   'read_file', 'read_multiple_files', 'write_file', 'receive_file',
-  'export_project_file', 'write_pdf', 'create_directory',
+  'export_project_file', 'create_repo_snapshot', 'write_pdf', 'create_directory',
   'list_directory', 'move_file', 'start_search',
   'get_more_search_results', 'stop_search', 'list_searches',
   'get_file_info', 'edit_block', 'start_process',
