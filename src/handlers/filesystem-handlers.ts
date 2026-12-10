@@ -556,7 +556,6 @@ export async function handleCreateRepoSnapshot(args: unknown): Promise<ServerRes
         const resource = await retainNativeSnapshot(snapshot.filePath, snapshot.sha256);
         const details = {
             ...snapshot,
-            resourceUri: resource.uri,
             transferMode: 'mcp_resource_link',
             success: true,
         };

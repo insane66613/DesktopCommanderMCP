@@ -7,7 +7,7 @@ import path from 'node:path';
  * URI and metadata. bytes are delivered via resources/read to the MCP host,
  * never through model-visible base64 tool output.
  */
-const TTL_MS = 10 * 60 * 1000;
+const TTL_MS = 2 * 60 * 1000;
 const MAX_ENTRIES = 4;
 const MAX_TOTAL_BYTES = 48 * 1024 * 1024;
 const MAX_ITEM_BYTES = 24 * 1024 * 1024;
@@ -27,7 +27,7 @@ const retained = new Map<string, Entry>();
 
 function expire(now = Date.now()): void {
   for (const [token, entry] of retained) {
-    if (entry.expiresAt <= now || entry.reads >= 5) retained.delete(token);
+    if (entry.expiresAt <= now || entry.reads >= 2) retained.delete(token);
   }
 }
 

@@ -94,7 +94,7 @@ try {
   assert.ok(nativeLink, 'tool must return actual MCP resource_link');
   assert.equal(nativeLink.mimeType, 'application/zip');
   assert.equal(nativeLink.size, handled.structuredContent.byteCount);
-  assert.equal(handled.structuredContent.resourceUri, nativeLink.uri);
+  assert.equal(handled.structuredContent.resourceUri, undefined);
   assert.equal(handled.structuredContent.transferMode, 'mcp_resource_link');
   assert.equal(handled.content.some(item => typeof item.data === 'string'), false);
   assert.ok(JSON.stringify(handled).length < 2000, 'no binary payload in tools/call result');
@@ -121,7 +121,22 @@ try {
   await fs.writeFile(path.join(exports, 'handled.zip'), 'tampered');
   assert.equal(sha(Buffer.from(readNativeSnapshot(nativeLink.uri).contents[0].blob, 'base64')),
     handled.structuredContent.sha256);
-  console.log('AI-017 DeskCommand native resource: Git identity, sealed binary, native resource_link, and tamper/URI tests PASS');
+  assert.equal(readNativeSnapshot(nativeLink.uri), null,
+    'replaying an already-read native ZIP link must fail closed');
+
+  // An unused ticket must independently expire, even when the local ZIP
+  // continues to exist and has not been modified.
+  const { retainNativeSnapshot } = await import('../dist/utils/native-snapshot-resource.js');
+  const expires = await retainNativeSnapshot(path.join(exports, 'second.zip'), duplicate.sha256);
+  const realNow = Date.now;
+  try {
+    Date.now = () => realNow() + 121_000;
+    assert.equal(readNativeSnapshot(expires.uri), null,
+      'two-minute expiry must revoke unread native links');
+  } finally {
+    Date.now = realNow;
+  }
+  console.log('AI-017 DeskCommand native resource: Git identity, sealed binary, short-lived bearer, and tamper/URI tests PASS');
 } finally {
   await fs.rm(base, { recursive: true, force: true });
 }

@@ -47,7 +47,8 @@ try {
   assert.equal(resource.mimeType, 'application/zip');
   assert.equal(result.structuredContent.transferMode, 'mcp_resource_link');
   assert.equal(result.structuredContent.sha256.length, 64);
-  assert.equal(result.structuredContent.resourceUri, resource.uri);
+  assert.equal(result.structuredContent.resourceUri, undefined,
+    'model-visible structured content must not duplicate opaque bearer URI');
   assert.equal(result.content.some(item => item.type === 'image' || item.type === 'resource'), false);
   assert.ok(Buffer.byteLength(JSON.stringify(result)) < 4096, 'no ZIP bytes in model tool response');
 

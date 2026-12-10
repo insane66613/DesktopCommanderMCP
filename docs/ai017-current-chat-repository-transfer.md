@@ -48,11 +48,22 @@ MCP `resource_link`. Its bytes are sealed in a short-lived, memory-bounded
 resource registry and served only through authenticated MCP `resources/read`.
 The host receives a binary resource using MCP's wire-level `blob` encoding,
 which is Base64 in the MCP protocol, **not Base64 in model-visible tool text**.
-The link expires after 10 minutes or five reads; no unbounded public URL exists.
+The link expires after 2 minutes or two reads; no unbounded public URL exists.
 
 Both native stdio and isolated Streamable HTTP (JSON mode) MCP acceptance
 tests verified initialize/list/call, the resource_link and a SHA-matched
 resources/read response. Neither test imports a file into ChatGPT itself.
+
+**Bearer capability boundary:** The 3020 MCP proxy shares one DeskCommand
+backend among HTTP client sessions. A different client with a copied
+`resource_link` URI can read the ZIP until the short resource lifetime or
+read cap expires. The URI is random (256-bit), never listed by `resources/list`
+and is redacted from persisted tool history, but it is **not bound to the
+ChatGPT user, provider, or HTTP session**. Strict session binding requires an
+independent reviewed change to the MCP proxy/transport so a trustworthy
+caller identity reaches `resources/read`. This implementation does not
+claim that property. Both the native sender and sandbox must still verify
+SHA-256 and authorized archive membership.
 
 ChatGPT-host-managed import into the initiating chat's Python sandbox is
 environment-dependent. Until a live deployed canary obtains the exact ZIP
