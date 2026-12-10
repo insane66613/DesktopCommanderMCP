@@ -199,7 +199,9 @@ export async function summarizeTestLog(input: TestLogSummaryInput) {
     // Limit authoritative numeric rows to Overall Results / Total duration.
     const overviewIndexes: number[] = [];
     allRows.forEach((row, index) => {
-      if (/(?:^|[^A-Za-z0-9])Overall Results(?=[^A-Za-z0-9]|$)/i.test(row)) overviewIndexes.push(index);
+      // Match heading-like text broadly, then accept only the canonical row below.
+      // Malformed, duplicated and arbitrarily spaced headings fail closed.
+      if (/(?:^|[^A-Za-z0-9])Overall.*Results(?=[^A-Za-z0-9]|$)/i.test(row)) overviewIndexes.push(index);
     });
     const region = overviewIndexes.length === 0 ? allRows
       : overviewIndexes.length === 1 && /^Overall Results:$/i.test(allRows[overviewIndexes[0]])

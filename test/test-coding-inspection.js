@@ -144,6 +144,26 @@ try {
   await fs.writeFile(logPath, structured.replace('⚠️ Skipped checks: 5',
     '⚠️ Skipped checks: 5\n⚠️Skipped checks: unknown'));
   assert.equal((await summarizeTestLog({path:logPath,exitCode:0})).countsComplete,false,'unspaced malformed prefix');
+  const malformedOverallHeadings = [
+    'Overall  Results:', 'Overall\tResults:', 'Overall\u00A0Results:',
+    'Overall\u200BResults:', 'OverallResults:', 'Overall-Results:',
+    'Overall \t Results:', 'Overall\u2060Results:',
+    'Overall' + ' '.repeat(80) + 'Results:', 'Overall extra Results:'
+  ];
+  for (const badHeading of malformedOverallHeadings) {
+    for (const testText of [
+      structured.replace('Overall Results:', badHeading),
+      structured.replace('Overall Results:', 'Overall Results:\n' + badHeading),
+      structured.replace('Overall Results:', badHeading + '\nOverall Results:')
+    ]) {
+      await fs.writeFile(logPath, testText);
+      const badResult = await summarizeTestLog({path:logPath,exitCode:0});
+      assert.equal(badResult.countsComplete,false,'Malformed or duplicated heading: ' + JSON.stringify(badHeading));
+    }
+  }
+  await fs.writeFile(logPath, structured);
+  assert.equal((await summarizeTestLog({path:logPath,exitCode:0})).countsComplete,true,
+    'A single canonical heading is still accepted');
   console.log('PASS bounded Git source inspection, duplicate detection, SHA-256, budget enforcement, secret rejection, structured test logs');
 } finally {
   await fs.rm(dir, { recursive: true, force: true });
