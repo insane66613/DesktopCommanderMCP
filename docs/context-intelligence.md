@@ -23,8 +23,11 @@ Existing separate offline indexes live under
 `%LOCALAPPDATA%\SanityCloud\ContextIntelligence\graph-<alias>-<main-sha12>`.
 The Graphify snapshot must contain `snapshot/graphify-out/graph.json` and the
 `manifest.json` must bind repository, `refs/heads/main`, full commit and graph SHA-256.
-Context Mode 1.0.162 search reads pre-indexed project stores named
-`stores/scctx-<alias>`; no network model or LLM is invoked.
+Context Mode 1.0.162 search reads pre-indexed, commit-specific project stores named
+`stores/scctx-<alias>-<commit12>`. Each store has a manifest binding full canonical
+repository/commit, Graphify SHA-256, Context Mode version and SHA-256 of each FTS5 DB.
+The tool verifies these receipts before and after a search and refuses an outdated store.
+No network model or LLM is invoked.
 
 The enabled mode is **opt-in**, not automatic interception of every file read or tool
 response. Search stores contain shared codebase context, **not authenticated agent

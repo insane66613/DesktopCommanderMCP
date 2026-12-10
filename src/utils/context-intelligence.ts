@@ -16,6 +16,7 @@ export type ContextIndexResult={
   indexTime:string|null;discoveryOnly:true;exactSourceNotReturned:true;
   matches?:Array<{id:string;label:string;sourceFile:string|null}>;
   context?:string;contextBytes?:number;contextSha256?:string;truncated?:boolean;
+  contextStoreManifestSha256?:string;
 };
 const sha=(b:Buffer)=>createHash('sha256').update(b).digest('hex');
 function inside(base:string,candidate:string) {
@@ -29,10 +30,30 @@ function git(repo:string,args:string[]) {
     stdio:['ignore','pipe','pipe'],
   }).trim().toLowerCase();
 }
-function storeRoot(base:string,alias:string):string {
-  const store=path.join(base,'stores','scctx-'+alias);
-  if (!existsSync(store)||!statSync(store).isDirectory()) throw new Error('Context Mode index not prepared');
-  return inside(base,store);
+export function verifiedContextStore(base:string,alias:string,repository:string,
+  commit:string,graphSha256:string):{dir:string,manifestSha256:string} {
+  const store=path.join(base,'stores','scctx-'+alias+'-'+commit.slice(0,12));
+  if(!existsSync(store)||!statSync(store).isDirectory())
+    throw new Error('Commit-bound Context Mode index not prepared');
+  const dir=inside(base,store);
+  const manifestFile=inside(base,path.join(dir,'manifest.json'));
+  const bytes=readFileSync(manifestFile);
+  const m=JSON.parse(bytes.toString('utf8'));
+  if(m.repository!==repository||m.commit!==commit||
+     String(m.graphSha256).toLowerCase()!==graphSha256.toLowerCase()||
+     m.contextModeVersion!=='1.0.162'||!Array.isArray(m.files)||
+     m.files.length<1||m.files.length>10)
+    throw new Error('Context Mode store provenance does not match canonical graph');
+  for(const file of m.files){
+    if(typeof file.path!=='string'||!/^content\/[a-f0-9]{16}\.db$/.test(file.path)||
+       !/^[a-f0-9]{64}$/i.test(file.sha256??''))
+      throw new Error('Invalid Context Mode store file receipt');
+    const local=inside(base,path.join(dir,...file.path.split('/')));
+    const blob=readFileSync(local);
+    if(blob.length!==file.bytes||sha(blob)!==file.sha256.toLowerCase())
+      throw new Error('Context Mode store digest mismatch');
+  }
+  return {dir,manifestSha256:sha(bytes)};
 }
 function limitText(value:string,maxBytes:number) {
   if(Buffer.byteLength(value,'utf8')<=maxBytes) return {text:value,truncated:false};
@@ -98,15 +119,23 @@ export function queryContextIndex(
     }));
     return {...common,matches};
   }
-  const store=storeRoot(root,req.repository);
+  const store=verifiedContextStore(root,req.repository,m.repository,m.commit,m.graphSha256);
   const cli=path.join(process.env.APPDATA??'','npm','node_modules','context-mode','cli.bundle.mjs');
   if(!existsSync(cli))throw new Error('Context Mode 1.0.162 CLI not installed');
+  const packageFile=path.join(path.dirname(cli),'package.json');
+  if(JSON.parse(readFileSync(packageFile,'utf8')).version!=='1.0.162')
+    throw new Error('Context Mode runtime version changed since store attestation');
   const output=execFileSync(process.execPath,[cli,'search',req.query,'--project',
     m.repository,'--limit',String(maxResults)],{
     encoding:'utf8',windowsHide:true,timeout:15000,maxBuffer:256*1024,
-    env:{...process.env,CONTEXT_MODE_DIR:store},stdio:['ignore','pipe','pipe'],
+    env:{...process.env,CONTEXT_MODE_DIR:store.dir},stdio:['ignore','pipe','pipe'],
   });
+  const verifiedAfter=verifiedContextStore(root,req.repository,m.repository,m.commit,m.graphSha256);
+  if(verifiedAfter.manifestSha256!==store.manifestSha256||
+     git(m.repository,['rev-parse','--verify','refs/heads/main'])!==m.commit.toLowerCase())
+    throw new Error('Context Mode provenance drifted during query');
   const limited=limitText(output,8000);
   return {...common,context:limited.text,contextBytes:Buffer.byteLength(limited.text),
+    contextStoreManifestSha256:store.manifestSha256,
     contextSha256:sha(Buffer.from(output,'utf8')),truncated:limited.truncated};
 }

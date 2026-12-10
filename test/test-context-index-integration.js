@@ -4,7 +4,7 @@ import {createHash} from 'node:crypto';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import {queryContextIndex} from '../dist/utils/context-intelligence.js';
+import {queryContextIndex,verifiedContextStore} from '../dist/utils/context-intelligence.js';
 import {ContextIndexArgsSchema} from '../dist/tools/schemas.js';
 
 const base=await fs.mkdtemp(path.join(os.tmpdir(),'dc-context-graph-'));
@@ -38,6 +38,26 @@ try {
   await assert.rejects(async()=>queryContextIndex({...input,repository:'other'},base),/Unknown canonical/);
   await assert.rejects(async()=>queryContextIndex({...input,query:'x'},base),/Query outside/);
   await assert.rejects(async()=>queryContextIndex({...input,maxResults:20},base),/maxResults/);
+  // A Graphify A index must not authorize a Context Mode store labeled B.
+  const store=path.join(base,'stores','scctx-aigentai-'+commit.slice(0,12));
+  const dbPath=path.join(store,'content','1234567890abcdef.db');
+  await fs.mkdir(path.dirname(dbPath),{recursive:true});
+  const db=Buffer.from('synthetic FTS5 bytes: never searched by CLI');
+  await fs.writeFile(dbPath,db);
+  const receipt={repository:repo,commit:'f'.repeat(40),graphSha256:digest,
+    contextModeVersion:'1.0.162',files:[{path:'content/1234567890abcdef.db',
+      sha256:createHash('sha256').update(db).digest('hex'),bytes:db.length}]};
+  const receiptPath=path.join(store,'manifest.json');
+  await fs.writeFile(receiptPath,JSON.stringify(receipt));
+  assert.throws(()=>verifiedContextStore(base,'aigentai',repo,commit,digest),/provenance/);
+  await assert.rejects(async()=>queryContextIndex({...input,mode:'context'},base),/provenance/);
+  receipt.commit=commit;
+  await fs.writeFile(receiptPath,JSON.stringify(receipt));
+  const verified=verifiedContextStore(base,'aigentai',repo,commit,digest);
+  assert.equal(verified.dir,store);
+  assert.equal(verified.manifestSha256.length,64);
+  await fs.writeFile(dbPath,Buffer.from('tampered'));
+  assert.throws(()=>verifiedContextStore(base,'aigentai',repo,commit,digest),/digest mismatch/);
   await fs.writeFile(graphPath,Buffer.from('{"nodes":[]}'));
   await assert.rejects(async()=>queryContextIndex(input,base),/checksum mismatch/);
   await fs.writeFile(graphPath,graph);
