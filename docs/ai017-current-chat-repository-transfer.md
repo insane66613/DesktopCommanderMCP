@@ -13,12 +13,16 @@ browser composer, create another worker, or alter the source checkout.
    checkout, unsafe/sensitive names, nonregular Git entries, mismatched HEAD,
    and an existing output archive. The ZIP embeds
    `REPO_SNAPSHOT_MANIFEST.json`, with each file's byte size and SHA-256.
-3. Use `export_project_file` on the resulting ZIP with
-   `encoding: "base64"`. The response provides archive bytes and full
-   SHA-256, with byte-offset pagination subject to the MCP response budget.
-4. In the **same conversation's** Python sandbox, reconstruct the ZIP,
-   compare its SHA-256, validate the manifest, check every file SHA-256,
-   and extract only allowlisted safe paths into an isolated workspace.
+3. The `create_repo_snapshot` response contains a native MCP
+   `resource_link` (URI beginning `mcp-file://files/`) and SHA-256 metadata.
+   The ZIP bytes are retained in memory, not inserted as Base64 in
+   `tools/call`. The MCP host uses `resources/read` to obtain the binary
+   resource, then (if the host supports it) imports the ZIP into the
+   initiating chat's coding sandbox.
+4. **Independently verify host materialization.** Inspect the actual file
+   in the same conversation's sandbox. Compare exact SHA-256, manifest,
+   each file's byte count and SHA-256, and extract only approved paths.
+   A returned resource link alone is not a successful transfer.
 5. Produce a changed-file ZIP or patch in the same sandbox, and send it
    to a **new isolated local path** using `receive_file(file=<native file
    reference>, expectedSha256=<digest>)`. Confirm the returned digest.
@@ -36,22 +40,30 @@ ZIP, manifest, per-file digests and CRC. `receive_file` returned those
 exact bytes to a second protected local archive path with the same SHA-256.
 No AiGentAI browser submission was made.
 
-## Remaining host capability, not yet implemented
+## Native resource implementation and outstanding host acceptance
 
-**Inbound Base64 still passes through the model context.** ChatGPT-host-managed
-MCP `resource_link` import may permit native binary materialization without
-model context, but it is environment-dependent and was not verified for the
-installed DeskCommand connector. This workflow does not claim that large ZIPs
-will transfer natively or that the ZIP is automatically mounted from the
-connector result. A later independently tested native MCP resource capability
-may supersede this interim path. No automatic source patch application or
-deployment follows an export; writeback remains an explicit verified action.
+**The inbound Base64 model-context export is replaced at the repository ZIP
+tool boundary.** `create_repo_snapshot` now issues an unpredictable opaque
+MCP `resource_link`. Its bytes are sealed in a short-lived, memory-bounded
+resource registry and served only through authenticated MCP `resources/read`.
+The host receives a binary resource using MCP's wire-level `blob` encoding,
+which is Base64 in the MCP protocol, **not Base64 in model-visible tool text**.
+The link expires after 10 minutes or five reads; no unbounded public URL exists.
+
+ChatGPT-host-managed import into the initiating chat's Python sandbox is
+environment-dependent. Until a live deployed canary obtains the exact ZIP
+there and independently checks SHA-256, the outcome remains HOST MATERIALIZATION
+UNVERIFIED. There is no fallback that silently copies bytes through the model,
+no automatic source patch application, and no AiGentAI browser transfer.
 
 ## Safety and release scope
 
 The connector respects its existing path and sensitive-project-file policies;
 filename filters cannot detect credentials embedded in otherwise innocuous
-source files. ZIP output is created using exclusive-create semantics and does
+source files. The native resource contains a read-only copy of the verified
+ZIP in bounded process memory, not an arbitrary local file path; it is an
+opaque bearer capability valid for a short period. ZIP output is created
+using exclusive-create semantics and does
 not include unstaged or uncommitted changes. This source change is independent
 of AiGentAI gateway deployments or any Portal restart. A source build,
 native tool-list discovery, functional transfer acceptance, and service-only

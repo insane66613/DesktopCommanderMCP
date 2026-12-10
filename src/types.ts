@@ -74,6 +74,10 @@ export interface ServerResponseContent {
   text?: string;
   data?: string;
   mimeType?: string;
+  uri?: string;
+  name?: string;
+  description?: string;
+  size?: number;
 }
 
 export interface FilePreviewStructuredContent {

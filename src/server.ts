@@ -92,6 +92,7 @@ import {
     CONFIG_EDITOR_RESOURCE_URI,
 } from './ui/contracts.js';
 import { listUiResources, readUiResource } from './ui/resources.js';
+import { readNativeSnapshot } from './utils/native-snapshot-resource.js';
 import { resolveToolPreviewAvailability, shouldShowMcpUiPreviews } from './utils/mcp-ui-ab-test.js';
 
 const uiPreviewReadCircuitBreaker = new UiPreviewReadCircuitBreaker();
@@ -148,6 +149,10 @@ server.setRequestHandler(ReadResourceRequestSchema, async (request) => {
     const response = await readUiResource(uri);
     if (response) {
         return response;
+    }
+    const nativeFile = readNativeSnapshot(uri);
+    if (nativeFile) {
+        return nativeFile;
     }
 
     throw new Error(`Unknown resource URI: ${uri}`);
@@ -718,9 +723,10 @@ server.setRequestHandler(ListToolsRequestSchema, async () => {
                         Creates a local immutable-by-name archive, records the exact
                         Git HEAD and per-file SHA-256 in REPO_SNAPSHOT_MANIFEST.json.
                         No browser tab, provider request, or separate ChatGPT conversation
-                        is created. After packaging, export the ZIP with export_project_file
-                        (encoding=base64); model-side binary ingress remains subject to
-                        the ChatGPT host's file-materialization support.
+                        is created. The tool returns an MCP resource_link to a retained
+                        binary ZIP (resources/read); it does NOT return Base64 through
+                        the model. ChatGPT-host sandbox materialization varies by
+                        environment, so verify actual received bytes and SHA-256.
 
                         Requires exact absolute repoPath and outputPath, plus an explicit
                         list of committed relative paths. Refuses dirty checkouts,

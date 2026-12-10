@@ -7,6 +7,7 @@ import path from 'node:path';
 import PizZip from 'pizzip';
 import { createRepoSnapshot } from '../dist/utils/repo-snapshot.js';
 import { handleCreateRepoSnapshot } from '../dist/handlers/filesystem-handlers.js';
+import { readNativeSnapshot, nativeSnapshotStats } from '../dist/utils/native-snapshot-resource.js';
 
 const base = await fs.mkdtemp(path.join(os.tmpdir(), 'dc-ai017-snapshot-'));
 const repo = path.join(base, 'repo');
@@ -88,7 +89,30 @@ try {
   assert.equal(handled.structuredContent.sourceCommit, head);
   assert.equal(sha(await fs.readFile(path.join(exports, 'handled.zip'))),
     handled.structuredContent.sha256);
-  console.log('AI-017 DeskCommand snapshot: 13 security, Git identity, and ZIP integrity checks passed');
+  const nativeLink = handled.content.find(item => item.type === 'resource_link');
+  assert.ok(nativeLink, 'tool must return actual MCP resource_link');
+  assert.equal(nativeLink.mimeType, 'application/zip');
+  assert.equal(nativeLink.size, handled.structuredContent.byteCount);
+  assert.equal(handled.structuredContent.resourceUri, nativeLink.uri);
+  assert.equal(handled.structuredContent.transferMode, 'mcp_resource_link');
+  assert.equal(handled.content.some(item => typeof item.data === 'string'), false);
+  assert.ok(JSON.stringify(handled).length < 2000, 'no binary payload in tools/call result');
+  const nativeResource = readNativeSnapshot(nativeLink.uri);
+  assert.ok(nativeResource);
+  const nativeBytes = Buffer.from(nativeResource.contents[0].blob, 'base64');
+  assert.equal(sha(nativeBytes), handled.structuredContent.sha256);
+  assert.deepEqual(nativeBytes, await fs.readFile(path.join(exports, 'handled.zip')));
+  assert.equal(readNativeSnapshot(nativeLink.uri.replace('mcp-file:', 'file:')), null);
+  assert.equal(readNativeSnapshot(nativeLink.uri.replace('files/', 'wrong/')), null);
+  assert.equal(readNativeSnapshot(nativeLink.uri.replace('/handled.zip', '/changed.zip')), null);
+  assert.equal(readNativeSnapshot('mcp-file://files/badtoken/handled.zip'), null);
+  assert.ok(nativeSnapshotStats().entries >= 1);
+  // An already-issued resource stays pinned to the exact source bytes even if
+  // another process modifies the local ZIP afterward.
+  await fs.writeFile(path.join(exports, 'handled.zip'), 'tampered');
+  assert.equal(sha(Buffer.from(readNativeSnapshot(nativeLink.uri).contents[0].blob, 'base64')),
+    handled.structuredContent.sha256);
+  console.log('AI-017 DeskCommand native resource: Git identity, sealed binary, native resource_link, and tamper/URI tests PASS');
 } finally {
   await fs.rm(base, { recursive: true, force: true });
 }

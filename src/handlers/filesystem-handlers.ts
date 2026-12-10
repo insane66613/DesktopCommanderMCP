@@ -45,6 +45,7 @@ import { createHash } from 'crypto';
 import { writeFile as writeBinaryFile } from 'node:fs/promises';
 import { downloadReceivedFile } from '../utils/receive-download.js';
 import { createRepoSnapshot } from '../utils/repo-snapshot.js';
+import { retainNativeSnapshot } from '../utils/native-snapshot-resource.js';
 import { resolvePreviewFileType } from '../ui/file-preview/shared/preview-file-types.js';
 
 /**
@@ -552,10 +553,32 @@ export async function handleCreateRepoSnapshot(args: unknown): Promise<ServerRes
         const snapshot = await createRepoSnapshot({
             repoPath, outputPath, paths: parsed.paths, expectedCommit: parsed.expectedCommit,
         });
+        const resource = await retainNativeSnapshot(snapshot.filePath, snapshot.sha256);
+        const details = {
+            ...snapshot,
+            resourceUri: resource.uri,
+            transferMode: 'mcp_resource_link',
+            success: true,
+        };
         return {
-            content: [{ type: 'text', text: 'Created commit-bound repository snapshot ' +
-                snapshot.filePath + ' sha256=' + snapshot.sha256 }],
-            structuredContent: { ...snapshot, success: true },
+            content: [
+                {
+                    type: 'resource_link',
+                    uri: resource.uri,
+                    name: resource.name,
+                    description: 'Commit-pinned Git snapshot ZIP; host retrieves with MCP resources/read',
+                    mimeType: resource.mimeType,
+                    size: resource.size,
+                },
+                {
+                    type: 'text',
+                    text: 'Native repository ZIP resource ready: SHA-256=' + snapshot.sha256
+                        + ', bytes=' + snapshot.byteCount
+                        + '. The ZIP is NOT included as base64 in tools/call. '
+                        + 'Verify actual sandbox materialization and hash before using it.',
+                },
+            ],
+            structuredContent: details,
         };
     } catch (error) {
         return createErrorResponse(error instanceof Error ? error.message : String(error));
