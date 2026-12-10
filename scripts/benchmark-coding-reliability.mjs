@@ -32,7 +32,7 @@ try{
  const archiveFixture=Buffer.concat(Array.from({length:16384},(_,i)=>createHash('sha256').update(String(i)).digest())).toString('hex');
  await fs.writeFile(path.join(repo,'archive.txt'),archiveFixture);
  git('add','.');git('commit','-qm','fixture');const commit=git('rev-parse','HEAD');
- const log=path.join(base,'tests.log');await fs.writeFile(log,'===== TEST SUMMARY =====\nTotal tests: 262\n✓ Passed: 262\n✗ Failed: 0\n⚠️ Skipped checks: 5\n');
+ const log=path.join(base,'tests.log');await fs.writeFile(log,'===== TEST SUMMARY =====\nOverall Results:\nTotal tests: 262\n✓ Passed: 262\n✗ Failed: 0\n⚠️ Skipped checks: 5\n');
  const transport=new StdioClientTransport({command:process.execPath,args:[entry],env:{...process.env,HOME:home,USERPROFILE:home,APPDATA:home,LOCALAPPDATA:home,DC_TELEMETRY_ENABLED:'false'},stderr:'pipe'});
  await client.connect(transport);
  const requests=files.map(f=>({path:f,startLine:1,endLine:25}));

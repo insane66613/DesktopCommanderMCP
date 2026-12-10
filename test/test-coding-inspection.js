@@ -62,7 +62,7 @@ try {
   await assert.rejects(() => summarizeTestLog({ path: logPath,
     maxDiagnosticLines: 100 }), /maxDiagnosticLines/);
   const ansi = '\x1b[32m';
-  await fs.writeFile(logPath, '===== TEST SUMMARY =====\nTotal tests: 262\n' +
+  await fs.writeFile(logPath, '===== TEST SUMMARY =====\nOverall Results:\nTotal tests: 262\n' +
     ansi + '✓ Passed: 262\x1b[0m\n✗ Failed: 0\n⚠️ Skipped checks: 5\n');
   const native = await summarizeTestLog({path:logPath,exitCode:0});
   assert.deepEqual([native.passed,native.failed,native.skipped],[262,0,5]);
@@ -164,6 +164,42 @@ try {
   await fs.writeFile(logPath, structured);
   assert.equal((await summarizeTestLog({path:logPath,exitCode:0})).countsComplete,true,
     'A single canonical heading is still accepted');
+  // The structured runner format requires a canonical overview. TAP remains
+  // a separate valid format, but malformed structured headings fail closed.
+  const canonicalCounts = ['===== TEST SUMMARY =====', 'Overall Results:',
+    'Total tests: 262', 'Passed: 262', 'Failed: 0',
+    'Skipped checks: 5'].join('\n') + '\n';
+  const withoutHeading = canonicalCounts.replace('Overall Results:\n','');
+  await fs.writeFile(logPath, withoutHeading);
+  assert.equal((await summarizeTestLog({path:logPath,exitCode:0})).countsComplete,false,
+    'No Overview heading in a structured summary is incomplete');
+  for (const fragment of [
+    'Overall\nResults:', 'Overall\n\nResults:',
+    'Overall\n' + '\n'.repeat(80) + 'Results:',
+    'Overall\n  \t\nResults:', 'Overall\nUnexpected\nResults:'
+  ]) {
+    for (const summary of [
+      canonicalCounts.replace('Overall Results:', fragment),
+      canonicalCounts.replace('Overall Results:', 'Overall Results:\n' + fragment),
+      canonicalCounts.replace('Overall Results:', fragment + '\nOverall Results:')
+    ]) {
+      await fs.writeFile(logPath, summary);
+      assert.equal((await summarizeTestLog({path:logPath,exitCode:0})).countsComplete,false,
+        'Fragmented header cannot bypass structured authority');
+    }
+  }
+  for (const malformed of ['garbage', 'Other Results:', 'Ove\u200Brall Results:',
+    'Overall\\Results:', 'Results:', 'Failed: not-a-number']) {
+    await fs.writeFile(logPath, canonicalCounts.replace('Passed: 262',
+      malformed + '\nPassed: 262'));
+    assert.equal((await summarizeTestLog({path:logPath,exitCode:0})).countsComplete,false,
+      'Unexpected row in authoritative region: ' + malformed);
+  }
+  await fs.writeFile(logPath, canonicalCounts);
+  assert.equal((await summarizeTestLog({path:logPath,exitCode:0})).countsComplete,true);
+  await fs.writeFile(logPath, 'TAP version 13\n# pass 3\n# fail 1\n# skipped 2\n');
+  assert.equal((await summarizeTestLog({path:logPath,exitCode:1})).countsComplete,true,
+    'Genuine headingless TAP remains supported');
   console.log('PASS bounded Git source inspection, duplicate detection, SHA-256, budget enforcement, secret rejection, structured test logs');
 } finally {
   await fs.rm(dir, { recursive: true, force: true });

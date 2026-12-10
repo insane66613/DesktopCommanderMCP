@@ -197,17 +197,19 @@ export async function summarizeTestLog(input: TestLogSummaryInput) {
     const allRows = block.split('\n').map(line => line.trim());
     // The actual runner has a later "Skipped Checks:" heading for prose.
     // Limit authoritative numeric rows to Overall Results / Total duration.
-    const overviewIndexes: number[] = [];
-    allRows.forEach((row, index) => {
-      // Match heading-like text broadly, then accept only the canonical row below.
-      // Malformed, duplicated and arbitrarily spaced headings fail closed.
-      if (/(?:^|[^A-Za-z0-9])Overall.*Results(?=[^A-Za-z0-9]|$)/i.test(row)) overviewIndexes.push(index);
-    });
-    const region = overviewIndexes.length === 0 ? allRows
-      : overviewIndexes.length === 1 && /^Overall Results:$/i.test(allRows[overviewIndexes[0]])
-        ? allRows.slice(overviewIndexes[0] + 1) : [];
+    // A structured runner summary is authoritative only after exactly one
+    // canonical Overview heading. Never treat a malformed/multiline heading
+    // as a headerless legacy format; genuine TAP logs use # pass/# fail.
+    const first = allRows.findIndex((row, index) => index > 0 && row.length > 0);
+    const region = first >= 0 && /^Overall Results:$/i.test(allRows[first])
+      ? allRows.slice(first + 1) : [];
     const durationIndex = region.findIndex(row => /^Total duration:\s*\d+/i.test(row));
     const rows = durationIndex >= 0 ? region.slice(0, durationIndex + 1) : region;
+    // Require ONLY count rows and optional duration in the authoritative
+    // block; unknown prose (including fragmented headings) is ambiguous.
+    const expectedRow = /^(?:(?:\u2713|\u2717|\u26A0\uFE0F?|\u0393\u00A3\u00F4|\u0393\u00A3\u00F9|\u0393\u00DC\u00E1\u2229\u2555\u00C5)\s+)?(?:Total tests|Passed|Failed|Skipped checks):\s*\d+$/;
+    const unexpected = rows.some(row => row.length > 0 && !expectedRow.test(row)
+      && !/^Total duration:\s*\d+/i.test(row));
     // Windows consoles can decode UTF-8 status bytes using OEM CP437.
     const prefix = '(?:\u2713|\u2717|\u26A0\uFE0F?|\u0393\u00A3\u00F4|\u0393\u00A3\u00F9|\u0393\u00DC\u00E1\u2229\u2555\u00C5)';
     const label = (name: string): number | null => {
@@ -225,7 +227,7 @@ export async function summarizeTestLog(input: TestLogSummaryInput) {
     const total = label('Total tests');
     const p = label('Passed'), f = label('Failed'), k = label('Skipped checks');
     passed = null; failed = null; skipped = null;
-    if (total !== null && p !== null && f !== null && k !== null
+    if (!unexpected && region.length > 0 && total !== null && p !== null && f !== null && k !== null
         && Number.isSafeInteger(p + f) && p + f === total) {
       passed = p; failed = f; skipped = k;
     }
