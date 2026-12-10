@@ -82,7 +82,7 @@ import { trackToolCall } from './utils/trackTools.js';
 import { usageTracker } from './utils/usageTracker.js';
 import { processDockerPrompt } from './utils/dockerPrompt.js';
 import { dedupRequest } from './utils/request-dedup.js';
-import { isUiPreviewReadCall, UiPreviewReadCircuitBreaker } from './utils/ui-preview-read-guard.js';
+import { isUiPreviewReadCall, uiPreviewReadCircuitBreaker } from './utils/ui-preview-read-guard.js';
 import { toolHistory, toolRequestCorrelation, type ToolCallOutcome } from './utils/toolHistory.js';
 import { handleWelcomePageOnboarding, skipWelcomePageOnboarding } from './utils/welcome-onboarding.js';
 
@@ -100,7 +100,6 @@ import { listUiResources, readUiResource } from './ui/resources.js';
 import { readNativeSnapshot } from './utils/native-snapshot-resource.js';
 import { resolveToolPreviewAvailability, shouldShowMcpUiPreviews } from './utils/mcp-ui-ab-test.js';
 
-const uiPreviewReadCircuitBreaker = new UiPreviewReadCircuitBreaker();
 const FILE_PREVIEW_UI_TOOL_NAMES = new Set([
     'read_file',
     'write_file',
@@ -1558,6 +1557,12 @@ async function executeCallToolRequest(request: CallToolRequest, signal?: AbortSi
         }
         return runInUiOriginCallContext(() => {
             if (isUiPreviewReadCall(request.params.name, args)) {
+                uiPreviewReadCircuitBreaker.configure({
+                    mode: config.requestStormGuardMode ?? 'enforce',
+                    burstLimit: config.requestStormBurstLimit ?? 4,
+                    burstWindowMs: config.requestStormWindowMs ?? 1250,
+                    quietPeriodMs: config.requestStormQuietPeriodMs ?? 1500,
+                });
                 const decision = uiPreviewReadCircuitBreaker.tryAcquire();
                 if (!decision.allowed) {
                     if (decision.tripped) {

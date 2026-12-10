@@ -83,17 +83,27 @@ export async function inspectRepoIdentity(repoPath: string): Promise<RepoIdentit
   if (!path.isAbsolute(repoPath)) throw new Error('repoPath must be absolute');
   const root = await realpath(repoPath);
   if (!(await stat(root)).isDirectory()) throw new Error('repoPath is not a directory');
-  const declaredRoot = gitText(root, ['rev-parse', '--show-toplevel']);
+  // Two native Git invocations instead of six: combine the read-only
+  // worktree locators, then derive HEAD, branch and dirtiness from porcelain v2.
+  const dirs = gitText(root, ['rev-parse', '--show-toplevel', '--git-dir', '--git-common-dir']).split(/\r?\n/);
+  if (dirs.length !== 3) throw new Error('Unexpected Git worktree identity response');
+  const [declaredRoot, rawGitDirectory, rawGitCommonDirectory] = dirs;
   if (canonical(path.resolve(declaredRoot)) !== canonical(root)) {
     throw new Error('repoPath must be the exact Git worktree root');
   }
-  const gitDirectory = path.resolve(root, gitText(root, ['rev-parse', '--git-dir']));
-  const gitCommonDirectory = path.resolve(root, gitText(root, ['rev-parse', '--git-common-dir']));
-  const commit = gitText(root, ['rev-parse', '--verify', 'HEAD^{commit}']);
-  const branchName = gitText(root, ['rev-parse', '--abbrev-ref', 'HEAD']);
-  const branch = branchName === 'HEAD' ? 'DETACHED' : branchName;
-  const clean = git(root, ['status', '--porcelain=v1', '--untracked-files=all']).length === 0;
-  return { repoPath: root, gitDirectory, gitCommonDirectory, commit, branch,
+  const gitDirectory = path.resolve(root, rawGitDirectory);
+  const gitCommonDirectory = path.resolve(root, rawGitCommonDirectory);
+  const statusLines = gitText(root, ['status', '--porcelain=v2', '--branch', '--untracked-files=all'])
+    .split(/\r?\n/).filter(Boolean);
+  const oid = statusLines.find(line => line.startsWith('# branch.oid '));
+  const head = statusLines.find(line => line.startsWith('# branch.head '));
+  if (!oid || !head) throw new Error('Missing Git HEAD or branch identity');
+  const commit = oid.slice('# branch.oid '.length);
+  if (!/^[0-9a-fA-F]{40,64}$/.test(commit)) throw new Error('Invalid Git HEAD commit');
+  const branchName = head.slice('# branch.head '.length);
+  const branch = branchName === '(detached)' ? 'DETACHED' : branchName;
+  if (!branch || branch.includes('\0')) throw new Error('Invalid Git branch identity');
+  const clean = statusLines.every(line => line.startsWith('# '));  return { repoPath: root, gitDirectory, gitCommonDirectory, commit, branch,
     clean, linkedWorktree: canonical(gitDirectory) !== canonical(gitCommonDirectory) };
 }
 

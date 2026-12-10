@@ -66,7 +66,53 @@ export const CONFIG_FIELD_DEFINITIONS = {
     description: 'Maximum number of initial command-output lines shown by start_process. Set to 0 to disable the initial output preview; full output remains available through read_process_output.',
     valueType: 'number',
   },
-  mcpUiPreviewMode: {
+  commandRegulatorMode: {
+    label: 'Command Regulator Mode',
+    description: 'Enforce command launch limits, monitor counterfactual rejections without blocking, or disable performance throttling. Does not change command authorization.',
+    valueType: 'string',
+    options: ['enforce', 'monitor', 'disabled'],
+  },
+  commandDeduplicationMs: {
+    label: 'Command Duplicate Window (ms)',
+    description: 'Repeated identical process launches are suppressed inside this interval when enforcement is enabled; zero disables duplicate suppression.',
+    valueType: 'number',
+  },
+  commandLaunchWindowMs: {
+    label: 'Command Launch Window (ms)',
+    description: 'Time window for the command launch quota.',
+    valueType: 'number',
+  },
+  commandLaunchWindowLimit: {
+    label: 'Command Launch Quota',
+    description: 'Maximum new process launches inside one quota window when enforcement is enabled.',
+    valueType: 'number',
+  },
+  requestStormGuardMode: {
+    label: 'UI Request-Storm Mode',
+    description: 'Apply, monitor, or bypass UI-origin file-preview replay throttling; never affects model-origin file reads.',
+    valueType: 'string',
+    options: ['enforce', 'monitor', 'disabled'],
+  },
+  requestStormBurstLimit: {
+    label: 'UI Replay Burst Limit',
+    description: 'Maximum UI-origin read_file refreshes in the request-storm window.',
+    valueType: 'number',
+  },
+  requestStormWindowMs: {
+    label: 'UI Replay Window (ms)',
+    description: 'Burst measurement interval for UI-origin preview refreshes.',
+    valueType: 'number',
+  },
+  requestStormQuietPeriodMs: {
+    label: 'UI Replay Quiet Period (ms)',
+    description: 'Delay after an excessive replay burst; zero disables quiet-period hold.',
+    valueType: 'number',
+  },
+  performanceMetricsEnabled: {
+    label: 'Local Performance Metrics',
+    description: 'Collect bounded, process-local regulator and phase timing counters. Does not send telemetry to a remote service.',
+    valueType: 'boolean',
+  },  mcpUiPreviewMode: {
     label: 'MCP UI Preview Mode',
     description: 'Legacy preserves existing settings, including historical showMcpUI true/false if present. Auto explicitly follows the A/B experiment; On always shows supported widgets; Off always hides them. Selecting Auto, On or Off overrides legacy settings.',
     valueType: 'string',

@@ -53,6 +53,15 @@ export interface ServerConfig {
   fileWriteLineLimit?: number; // Line limit for file write operations
   fileReadLineLimit?: number; // Default line limit for file read operations (changed from character-based)
   processStartOutputLineLimit?: number; // Initial command-output lines shown by start_process
+  commandRegulatorMode?: 'enforce' | 'monitor' | 'disabled';
+  commandDeduplicationMs?: number;
+  commandLaunchWindowMs?: number;
+  commandLaunchWindowLimit?: number;
+  requestStormGuardMode?: 'enforce' | 'monitor' | 'disabled';
+  requestStormBurstLimit?: number;
+  requestStormWindowMs?: number;
+  requestStormQuietPeriodMs?: number;
+  performanceMetricsEnabled?: boolean;
   filePreviewsEnabled?: boolean; // User opt-out for interactive file-preview UI
   showReadFileUI?: boolean; // Optional read_file widget override; false hides only this widget
   showListDirectoryUI?: boolean; // Optional list_directory widget override; false hides only this widget
@@ -392,6 +401,15 @@ class ConfigManager {
       fileWriteLineLimit: 50,  // Default line limit for file write operations (changed from 100)
       fileReadLineLimit: 1000,  // Default line limit for file read operations (changed from character-based)
       processStartOutputLineLimit: 25, // Keep command cards concise; full output remains paginated
+      commandRegulatorMode: 'enforce',
+      commandDeduplicationMs: 3000,
+      commandLaunchWindowMs: 30000,
+      commandLaunchWindowLimit: 12,
+      requestStormGuardMode: 'enforce',
+      requestStormBurstLimit: 4,
+      requestStormWindowMs: 1250,
+      requestStormQuietPeriodMs: 1500,
+      performanceMetricsEnabled: true,
       filePreviewsEnabled: true, // Preserve file-preview UI unless the user explicitly disables it
       showReadFileUI: true, // Inherit global preview policy unless explicitly disabled
       showListDirectoryUI: true, // Inherit global preview policy unless explicitly disabled

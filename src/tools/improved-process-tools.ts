@@ -8,6 +8,7 @@ import { ServerResult } from '../types.js';
 import { analyzeProcessState, cleanProcessOutput, formatProcessStateMessage, ProcessState } from '../utils/process-detection.js';
 import * as os from 'os';
 import { configManager } from '../config-manager.js';
+import { LaunchRegulator, PhaseMetrics, launchDefaults, type Mode } from '../utils/performance-regulators.js';
 import { spawn } from 'child_process';
 import { terminateProcessTree } from '../utils/process-tree.js';
 import { getCommandEnvironment } from '../utils/command-environment.js';
@@ -29,10 +30,12 @@ const NODE_LOCAL_PIPES_CLOSE_WAIT_MS = 1000;
 const DEFAULT_PROCESS_START_OUTPUT_LINE_LIMIT = 25;
 
 const PROCESS_LAUNCH_DEDUP_MS = 3_000;
-const PROCESS_LAUNCH_WINDOW_MS = 30_000;
-const PROCESS_LAUNCH_WINDOW_LIMIT = 12;
-const recentProcessLaunches: number[] = [];
-const recentProcessLaunchKeys = new Map<string, number>();
+const launchRegulator = new LaunchRegulator(launchDefaults, Date.now);
+const performancePhases = new PhaseMetrics();
+
+export function getCommandPerformanceMetrics() {
+  return { admission: launchRegulator.metrics(), phases: performancePhases.snapshot() };
+}
 
 export function processLaunchAdmission(args: {
   command: string;
@@ -42,45 +45,17 @@ export function processLaunchAdmission(args: {
   exclude_self?: boolean;
   keep_open?: boolean;
   window_title?: string;
-}): { allowed: boolean; reason?: string; retryAfterMs?: number } {
-  const now = Date.now();
-  // Include the controls that alter actual execution. Hidden window hints
-  // are invalid (rejected downstream), so do not let them evade deduplication.
+}): { allowed: boolean; reason?: string; retryAfterMs?: number; wouldSuppress?: boolean } {
   const visible = args.visible ?? false;
   const key = JSON.stringify([
     args.origin ?? 'llm', args.command, args.shell ?? '', visible,
-    args.exclude_self ?? false,
-    visible && (args.keep_open ?? false),
+    args.exclude_self ?? false, visible && (args.keep_open ?? false),
     visible ? args.window_title ?? '' : '',
   ]);
-  const previous = recentProcessLaunchKeys.get(key);
-  if (previous !== undefined && now - previous < PROCESS_LAUNCH_DEDUP_MS) {
-    return {
-      allowed: false,
-      reason: 'identical launch suppressed',
-      retryAfterMs: PROCESS_LAUNCH_DEDUP_MS - (now - previous),
-    };
-  }
-
-  while (recentProcessLaunches.length && now - recentProcessLaunches[0] >= PROCESS_LAUNCH_WINDOW_MS) {
-    recentProcessLaunches.shift();
-  }
-  if (recentProcessLaunches.length >= PROCESS_LAUNCH_WINDOW_LIMIT) {
-    return {
-      allowed: false,
-      reason: 'launch rate limit reached',
-      retryAfterMs: PROCESS_LAUNCH_WINDOW_MS - (now - recentProcessLaunches[0]),
-    };
-  }
-
-  recentProcessLaunchKeys.set(key, now);
-  recentProcessLaunches.push(now);
-  for (const [candidate, timestamp] of recentProcessLaunchKeys) {
-    if (now - timestamp >= PROCESS_LAUNCH_DEDUP_MS) recentProcessLaunchKeys.delete(candidate);
-  }
-  return { allowed: true };
+  const result = launchRegulator.acquire(key);
+  return { allowed: result.allowed, reason: result.reason,
+    retryAfterMs: result.retryAfterMs, wouldSuppress: result.wouldSuppress };
 }
-
 export function compactInitialProcessOutput(output: string, requestedLimit: unknown): string {
   const parsedLimit = typeof requestedLimit === 'number' ? Math.trunc(requestedLimit) : DEFAULT_PROCESS_START_OUTPUT_LINE_LIMIT;
   if (parsedLimit === 0) return '';
@@ -254,7 +229,18 @@ export async function startProcess(args: unknown): Promise<ServerResult> {
     };
   }
 
+  const config = await configManager.getConfig();
+  launchRegulator.configure({
+    mode: (config.commandRegulatorMode ?? 'enforce') as Mode,
+    dedupMs: config.commandDeduplicationMs ?? 3000,
+    windowMs: config.commandLaunchWindowMs ?? 30000,
+    limit: config.commandLaunchWindowLimit ?? 12,
+  });
+  const admissionStartedAt = performance.now();
   const admission = processLaunchAdmission(parsed.data);
+  if (config.performanceMetricsEnabled !== false) {
+    performancePhases.observe('admission', performance.now() - admissionStartedAt);
+  }
   if (!admission.allowed) {
     const retryAfterMs = Math.max(1, admission.retryAfterMs ?? PROCESS_LAUNCH_DEDUP_MS);
     const text = `Launch suppressed (${admission.reason}, retry in ${retryAfterMs}ms).`;
@@ -319,7 +305,6 @@ export async function startProcess(args: unknown): Promise<ServerResult> {
     };
   }
 
-  const config = await configManager.getConfig();
   let shellUsed: string | undefined = parsed.data.shell;
 
   if (!shellUsed) {
@@ -337,6 +322,7 @@ export async function startProcess(args: unknown): Promise<ServerResult> {
     }
   }
 
+  const executionStartedAt = performance.now();
   const result = await terminalManager.executeCommand(
     commandToRun,
     parsed.data.timeout_ms,
@@ -350,6 +336,12 @@ export async function startProcess(args: unknown): Promise<ServerResult> {
     }
   );
 
+  if (config.performanceMetricsEnabled !== false) {
+    performancePhases.observe('execution', performance.now() - executionStartedAt);
+    if (result.timingInfo?.timeToFirstOutputMs !== undefined) {
+      performancePhases.observe('firstOutput', result.timingInfo.timeToFirstOutputMs);
+    }
+  }
   if (result.pid === -1) {
     return {
       content: [{ type: "text", text: result.output }],
@@ -527,69 +519,14 @@ async function executeReadProcessOutputCore(
   const length = Math.min(10_000, Math.max(1, Math.trunc(requestedLength)));
   const initialVersion = terminalManager.getSessionStateVersion(pid);
 
-  // For active sessions with no new output yet, optionally wait for output
+  // Event-driven wakeup observes data/lifecycle changes without accumulating
+  // 30-500ms polling intervals across concurrent tool callers.
+  const waitStartedAt = performance.now();
   const session = terminalManager.getSession(pid);
   if (session && offset === 0 && character_offset === undefined) {
-    // Wait for new output to arrive (only for "new output" reads, not absolute/tail)
-    const waitForOutput = (): Promise<void> => {
-      return new Promise((resolve) => {
-        // Check if there's already new output
-        if (terminalManager.hasUnreadOutput(pid)) {
-          resolve();
-          return;
-        }
-
-        let resolved = false;
-        let timer: ReturnType<typeof setTimeout> | null = null;
-
-        const resolveOnce = () => {
-          if (resolved) return;
-          resolved = true;
-          if (timer) clearTimeout(timer);
-          resolve();
-        };
-
-        // ponytail: bounded exponential backoff with jitter replaces the
-        // fixed 50ms interval. Starts at 30ms, max 500ms per tick, capped by
-        // total timeout_ms. Prevents tight-poll cascades when many reads
-        // coincide (e.g. multi-tool orchestration).
-        let delay = 30;
-        const maxDelay = 500;
-        const deadline = Date.now() + timeout_ms;
-
-        const poll = () => {
-          if (resolved) return;
-          const currentVersion = terminalManager.getSessionStateVersion(pid);
-          const currentStatus = terminalManager.getProcessStatus(pid);
-          if (
-            !currentStatus ||
-            terminalManager.hasUnreadOutput(pid) ||
-            (currentStatus.isComplete && currentStatus.outputClosed) ||
-            (initialVersion && currentVersion &&
-              currentVersion.outputVersion !== initialVersion.outputVersion)
-          ) {
-            resolveOnce();
-            return;
-          }
-          if (Date.now() >= deadline) {
-            resolveOnce();
-            return;
-          }
-          // Exponential backoff with 25% jitter
-          const jitter = delay * 0.25 * (Math.random() - 0.5);
-          const nextDelay = Math.min(delay + jitter, maxDelay, Math.max(0, deadline - Date.now()));
-          timer = setTimeout(poll, nextDelay);
-          timer.unref?.();
-          delay = Math.min(delay * 1.5, maxDelay);
-        };
-
-        poll();
-      });
-    };
-
-    await waitForOutput();
+    await terminalManager.waitForProcessOutputChange(pid, initialVersion, timeout_ms);
   }
-
+  performancePhases.observe('outputWait', performance.now() - waitStartedAt);
   // Preserve the existing 8 KiB default page and cursor efficiency. Because
   // model-facing clients may receive only structuredContent, send the page in
   // both MCP surfaces. Limit explicit larger pages so the full dual-surface

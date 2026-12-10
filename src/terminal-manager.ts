@@ -1,4 +1,5 @@
 import { spawn } from 'child_process';
+import { EventEmitter } from 'node:events';
 import { boundedText, serializedBytes, DEFAULT_PROCESS_PAGE_BYTES, MAX_TOOL_RESPONSE_BYTES } from './utils/response-budget.js';
 import { existsSync } from 'fs';
 import path from 'path';
@@ -214,6 +215,7 @@ export function getShellSpawnArgs(
 
 export class TerminalManager {
   private nextGeneration = 1;
+  private readonly processNotifications = new EventEmitter();
   private sessions: Map<number, VersionedTerminalSession> = new Map();
   // Coalesce only concurrent tree termination; failed attempts must be retryable.
   // Key by the session object, not PID, to avoid PID-reuse collisions.
@@ -221,6 +223,39 @@ export class TerminalManager {
   private completedSessions: Map<number, CompletedSession> = new Map();
   private evictedCompletedSessions: Map<number, string> = new Map();
 
+  /**
+   * Wait for one output/lifecycle transition, without polling. Register the
+   * listener before rechecking state so the transition cannot be missed.
+   * Every listener and timer is removed on resolution or timeout.
+   */
+  async waitForProcessOutputChange(pid: number, expected: SessionStateVersion | null, timeoutMs: number): Promise<void> {
+    const changed = (): boolean => {
+      const current = this.getSessionStateVersion(pid);
+      const status = this.getProcessStatus(pid);
+      return !current || this.hasUnreadOutput(pid)
+        || (status?.isComplete === true && status.outputClosed)
+        || (!!expected && (current.generation !== expected.generation
+          || current.lifecycleVersion !== expected.lifecycleVersion
+          || current.outputVersion !== expected.outputVersion));
+    };
+    if (changed() || timeoutMs <= 0) return;
+    await new Promise<void>((resolve) => {
+      const event = 'process:' + pid;
+      let settled = false;
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      const finish = () => {
+        if (settled) return;
+        settled = true;
+        if (timer) clearTimeout(timer);
+        this.processNotifications.off(event, onChange);
+        resolve();
+      };
+      const onChange = () => { if (changed()) finish(); };
+      this.processNotifications.on(event, onChange);
+      timer = setTimeout(finish, Math.min(Math.max(1, timeoutMs), 600000));
+      onChange();
+    });
+  }
   getEvictedCompletionNotice(pid: number): string | null {
     return this.evictedCompletedSessions.get(pid) ?? null;
   }
@@ -708,6 +743,7 @@ export class TerminalManager {
           session.bufferedChars = 0;
 
           this.sessions.delete(session.pid);
+          this.processNotifications.emit('process:' + session.pid);
         }
       };
       const resolveExit = () => {
@@ -732,6 +768,7 @@ export class TerminalManager {
           completedSession.outputClosed = true;
           completedSession.lifecycleVersion++;
           this.pruneCompletedSessions();
+          this.processNotifications.emit('process:' + session.pid);
         }
         resolveExit();
       });
@@ -800,6 +837,7 @@ export class TerminalManager {
       if (evicted > session.lastReadIndex) session.lastReadCharacter = 0;
       session.lastReadIndex = Math.max(0, session.lastReadIndex - evicted);
     }
+    this.processNotifications.emit('process:' + session.pid);
   }
 
   getProcessStatus(pid: number): { isComplete: boolean; exitCode: number | null; outputClosed: boolean } | null {

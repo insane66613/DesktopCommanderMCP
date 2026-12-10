@@ -8,6 +8,33 @@ const MAX_FILE_BYTES = 512 * 1024;
 const MAX_LOG_BYTES = 2 * 1024 * 1024;
 const MAX_BATCH_BYTES = 16 * 1024;
 const recentReads = new Map<string, number>();
+// Process-local immutable committed Git blobs. Never cache a mutable working tree
+// or bypass each request's repository/path/commit authorization checks.
+const GIT_BLOB_CACHE_MAX_BYTES = 8 * 1024 * 1024;
+const immutableBlobCache = new Map<string, { blob: Buffer; lines: string[] }>();
+let immutableBlobCacheBytes = 0;
+export function getImmutableBlobCacheMetrics() {
+  return { entries: immutableBlobCache.size, bytes: immutableBlobCacheBytes,
+           capacityBytes: GIT_BLOB_CACHE_MAX_BYTES };
+}
+function cachedBlob(key: string) {
+  const value = immutableBlobCache.get(key);
+  if (value) { immutableBlobCache.delete(key); immutableBlobCache.set(key, value); }
+  return value;
+}
+function rememberBlob(key: string, value: { blob: Buffer; lines: string[] }) {
+  if (value.blob.length > GIT_BLOB_CACHE_MAX_BYTES) return;
+  const old = immutableBlobCache.get(key);
+  if (old) { immutableBlobCacheBytes -= old.blob.length; immutableBlobCache.delete(key); }
+  immutableBlobCache.set(key, value);
+  immutableBlobCacheBytes += value.blob.length;
+  while (immutableBlobCacheBytes > GIT_BLOB_CACHE_MAX_BYTES) {
+    const oldest = immutableBlobCache.keys().next().value;
+    if (oldest === undefined) break;
+    immutableBlobCacheBytes -= immutableBlobCache.get(oldest)!.blob.length;
+    immutableBlobCache.delete(oldest);
+  }
+}
 
 export interface SourceSliceRequest {
   path: string;
@@ -73,33 +100,46 @@ export async function inspectSourceBatch(input: InspectSourceBatchInput) {
   }
   for (const p of paths) if (!entries.has(p)) throw new Error('Not an exact committed regular file: ' + p);
   const ids = [...new Set(entries.values())];
-  const batch = execFileSync('git', ['-C', identity.repoPath, 'cat-file', '--batch'], {
-    input: Buffer.from(ids.join('\n') + '\n', 'ascii'), encoding: 'buffer', windowsHide: true, timeout: 30000,
-    maxBuffer: ids.length * (MAX_FILE_BYTES + 256), stdio: ['pipe', 'pipe', 'pipe'],
-  }) as Buffer;
   const blobCache = new Map<string, { blob: Buffer; lines: string[] }>();
-  let position = 0;
+  const missed: string[] = [];
   for (const id of ids) {
-    const newline = batch.indexOf(10, position);
-    if (newline < 0) throw new Error('Incomplete Git batch response');
-    const header = batch.subarray(position, newline).toString('ascii');
-    const m = /^([a-f0-9]{40,64}) blob (\d+)$/.exec(header);
-    if (!m || m[1] !== id) throw new Error('Unexpected Git batch object identity');
-    const length = Number(m[2]);
-    if (!Number.isSafeInteger(length) || length < 0 || length > MAX_FILE_BYTES)
-      throw new Error('Source file exceeds 512 KiB');
-    const end = newline + 1 + length;
-    if (end >= batch.length || batch[end] !== 10) throw new Error('Incomplete Git blob body');
-    const blob = batch.subarray(newline + 1, end);
-    const source = blob.toString('utf8');
-    if (!Buffer.from(source, 'utf8').equals(blob) || source.includes('\0')) throw new Error('Non-UTF-8 or binary source file rejected');
-    const lines = source.split(/\r?\n/);
-    if (lines.at(-1) === '') lines.pop();
-    blobCache.set(id, { blob, lines });
-    position = end + 1;
+    const hit = cachedBlob(identity.gitCommonDirectory + '\0' + id);
+    if (hit) blobCache.set(id, hit);
+    else missed.push(id);
   }
-  if (position !== batch.length) throw new Error('Unexpected trailing Git batch bytes');
-  const files: Array<{
+  if (missed.length) {
+    // One native Git process only for uncached immutable blobs, never one per file.
+    const batch = execFileSync('git', ['-C', identity.repoPath, 'cat-file', '--batch'], {
+      input: Buffer.from(missed.join('\n') + '\n', 'ascii'), encoding: 'buffer',
+      windowsHide: true, timeout: 30000,
+      maxBuffer: missed.length * (MAX_FILE_BYTES + 256),
+      stdio: ['pipe', 'pipe', 'pipe'],
+    }) as Buffer;
+    let position = 0;
+    for (const id of missed) {
+      const newline = batch.indexOf(10, position);
+      if (newline < 0) throw new Error('Incomplete Git batch response');
+      const header = batch.subarray(position, newline).toString('ascii');
+      const m = /^([a-f0-9]{40,64}) blob (\d+)$/.exec(header);
+      if (!m || m[1] !== id) throw new Error('Unexpected Git batch object identity');
+      const length = Number(m[2]);
+      if (!Number.isSafeInteger(length) || length < 0 || length > MAX_FILE_BYTES)
+        throw new Error('Source file exceeds 512 KiB');
+      const end = newline + 1 + length;
+      if (end >= batch.length || batch[end] !== 10) throw new Error('Incomplete Git blob body');
+      const blob = batch.subarray(newline + 1, end);
+      const source = blob.toString('utf8');
+      if (!Buffer.from(source, 'utf8').equals(blob) || source.includes('\0'))
+        throw new Error('Non-UTF-8 or binary source file rejected');
+      const lines = source.split(/\r?\n/);
+      if (lines.at(-1) === '') lines.pop();
+      const value = { blob, lines };
+      blobCache.set(id, value);
+      rememberBlob(identity.gitCommonDirectory + '\0' + id, value);
+      position = end + 1;
+    }
+    if (position !== batch.length) throw new Error('Unexpected trailing Git batch bytes');
+  }  const files: Array<{
     path: string; startLine: number; endLine: number; totalLines: number;
     blobSha256: string; selectedSha256: string; content: string;
     returnedBytes: number; estimatedTokens: number; repeatedRead: boolean; contentOmitted: boolean;

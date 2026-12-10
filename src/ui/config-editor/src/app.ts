@@ -34,6 +34,7 @@ export interface ConfigEditorPayload {
         availableShells?: string[];
     };
     entries: ConfigEntry[];
+    performance?: Record<string, unknown>;
 }
 
 export interface ConfigEditorState {
@@ -219,6 +220,7 @@ function extractPayload(result: unknown): ConfigEditorPayload | null {
             }
             : undefined,
         entries,
+        performance: isObjectRecord(structured.performance) ? structured.performance : undefined,
     };
 }
 
@@ -802,6 +804,33 @@ export function renderConfigEditor(container: HTMLElement, controller: ReturnTyp
         `;
     }).join('');
 
+    // Read-only local counters, refreshed with get_config; settings remain explicitly saved.
+    const perf = controller.state.payload?.performance;
+    const command = isObjectRecord(perf?.command) ? perf.command : null;
+    const admission = isObjectRecord(command?.admission) ? command.admission : null;
+    const phases = isObjectRecord(command?.phases) ? command.phases : null;
+    const execution = isObjectRecord(phases?.execution) ? phases.execution : null;
+    const outputWait = isObjectRecord(phases?.outputWait) ? phases.outputWait : null;
+    const uiReplay = isObjectRecord(perf?.uiReplay) ? perf.uiReplay : null;
+    const cache = isObjectRecord(perf?.immutableGitCache) ? perf.immutableGitCache : null;
+    const metricNumber = (value: unknown): string =>
+      typeof value === 'number' && Number.isFinite(value) ? String(Math.round(value)) : 'n/a';
+    const perfHtml = perf ? [
+      '<section class="panel config-card" aria-label="DeskCommand local performance dashboard">',
+      '<div class="panel-content-wrapper"><div class="settings-stack">',
+      '<h2>Performance (local runtime)</h2>',
+      '<div class="setting-info">Command admissions: ' + metricNumber(admission?.evaluated) +
+        ' | suppressed: ' + metricNumber(admission?.suppressed) +
+        ' | monitor would suppress: ' + metricNumber(admission?.monitorWouldSuppress) + '</div>',
+      '<div class="setting-info">Execution P95: ' + metricNumber(execution?.p95Ms) +
+        ' ms | output wait P95: ' + metricNumber(outputWait?.p95Ms) + ' ms</div>',
+      '<div class="setting-info">UI replay suppressed: ' + metricNumber(uiReplay?.suppressed) +
+        ' | immutable Git cache: ' + metricNumber(cache?.entries) + ' blobs, ' +
+        metricNumber(cache?.bytes) + ' bytes</div>',
+      '<p>Process-local samples; transport and caller retries are not measured here.</p>',
+      '</div></div></section>',
+    ].join('') : '';
+
     container.innerHTML = `
       <main id="tool-shell" class="${shellClasses}">
         ${renderCompactRow({ id: 'compact-toggle', label: 'View config', filename: 'Desktop Commander', variant: 'ready', expandable: true, expanded: chrome.expanded, interactive: true })}
@@ -812,6 +841,7 @@ export function renderConfigEditor(container: HTMLElement, controller: ReturnTyp
           </div>
         </section>
 
+        ${perfHtml}
         ${renderArrayModalMarkup('List Setting')}
       </main>
       <div id="config-tooltip" class="config-tooltip" role="status" aria-live="polite" hidden></div>
