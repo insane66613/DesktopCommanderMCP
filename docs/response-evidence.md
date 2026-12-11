@@ -79,6 +79,21 @@ foreign-session rejection. Native HTTP acceptance must demonstrate matching
 same-session retrieval and failed foreign-session access before protected
 promotion. Actual model tokens are not measured by response byte counts.
 
+## Single-flight execution scope and receipt issuance
+Single-flight coalescing is permitted only for requests with the same
+server-derived stateful transport/session scope. Stateless calls without a
+trusted execution scope do not coalesce, even if arguments happen to match.
+A caller-provided evidence key is a page-access bearer proof, never proof
+of an authenticated account or permission to share an execution.
+
+Each issued receipt creates a bounded `response_evidence_receipt_issued`
+history event joining its receiving request to the producing invocation.
+This event indicates whether a request was deduplicated and records only
+opaque process-local causal markers and a custody *class*. It excludes the
+receipt ID, bearer evidence key, raw binding, page bytes and source contents.
+The server composes the existing close hook and clears the RAM store even if
+that earlier hook fails. No timer or durable replay mechanism is introduced.
+
 ## Causality and journal privacy
 Each retained receipt carries a server-generated invocation ID and the
 request correlation ID. Pages expose these IDs to relate reconstruction to the

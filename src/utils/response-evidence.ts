@@ -163,4 +163,15 @@ export class ResponseEvidenceStore {
   discard(receiptId: string) { this.remove(receiptId); }
   clear() { for (const id of [...this.entries.keys()]) this.remove(id); }
 }
+/** Compose the existing SDK close callback instead of replacing it silently.
+ * This process owns only one server transport. Transport disconnect or restart
+ * invalidates RAM custody. Any previous lifecycle error cannot skip cleanup.
+ */
+export function composeEvidenceClose(server: { onclose?: (() => void) | null },
+  store: ResponseEvidenceStore): void {
+  const prior = server.onclose;
+  server.onclose = () => {
+    try { prior?.call(server); } finally { store.clear(); }
+  };
+}
 export const responseEvidenceStore = new ResponseEvidenceStore();

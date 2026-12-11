@@ -37,9 +37,9 @@ if (!isTestHome()) {
   usageTracker.shouldShowOnboarding = async () => false;
   usageTracker.shouldPromptForFeedback = async () => false;
   const history = () => toolHistory.getRecentCalls({ maxResults: 1000 });
-  const call = (name, args = {}, meta) => handler({ method: 'tools/call', params: {
+  const call = (name, args = {}, meta, extra = {}) => handler({ method: 'tools/call', params: {
     name, arguments: args, ...(meta ? { _meta: meta } : {}),
-  } }, {});
+  } }, extra);
   const id = 'a'.repeat(32);
   try {
     for (const meta of [null, {}, { sanitycloud_request_id: 'private-path/token', sanitycloud_attempt: 1 },
@@ -91,12 +91,14 @@ if (!isTestHome()) {
     usageTracker.trackSuccess = async () => { entered(); await blocked; };
     before = history().length;
     const receiptStart = receipts.length;
-    const first = call('get_config', {}, { sanitycloud_request_id: 'b'.repeat(32) });
+    const oldTransport=global.mcpTransport;global.mcpTransport={};
+    const sharedExtra={sessionId:'request-history-test-session'};
+    const first = call('get_config', {}, { sanitycloud_request_id: 'b'.repeat(32) },sharedExtra);
     await started;
-    const second = call('get_config', {}, { sanitycloud_request_id: 'c'.repeat(32) });
+    const second = call('get_config', {}, { sanitycloud_request_id: 'c'.repeat(32) },sharedExtra);
     await new Promise(resolve => setTimeout(resolve, 0));
     release();
-    await Promise.all([first, second]);
+    await Promise.all([first, second]);global.mcpTransport=oldTransport;
     assert.equal(history().length, before + 1, 'coalesced reads have one actual execution');
     assert.equal(receipts.length, receiptStart + 2, 'each coalesced received request has a completion');
     assert.deepEqual(receipts.slice(-2).map(r => r.execution_deduplicated).sort(), [false, true]);

@@ -1514,7 +1514,7 @@ server.setRequestHandler(ListToolsRequestSchema, async () => {
 import * as handlers from './handlers/index.js';
 import { ServerResult } from './types.js';
 import { budgetToolResponse, serializedBytes, MAX_TOOL_RESPONSE_BYTES } from './utils/response-budget.js';
-import { responseEvidenceStore, transportScopedSessionId, RESPONSE_EVIDENCE_MAX_BYTES } from './utils/response-evidence.js';
+import { responseEvidenceStore, transportScopedSessionId, composeEvidenceClose, RESPONSE_EVIDENCE_MAX_BYTES } from './utils/response-evidence.js';
 import { randomBytes } from 'node:crypto';
 
 server.setRequestHandler(SetLevelRequestSchema, async (request) => {
@@ -1524,7 +1524,7 @@ server.setRequestHandler(SetLevelRequestSchema, async (request) => {
 
 // One SDK server transport per process: closing it invalidates all RAM-only
 // evidence immediately, with no cross-process or Portal mutation.
-server.onclose = () => responseEvidenceStore.clear();
+composeEvidenceClose(server, responseEvidenceStore);
 const toolRequestOutcomes = new WeakMap<CallToolRequest, ToolCallOutcome & { execution_deduplicated: boolean }>();
 // Native execution's one exact JSON string is reused for opt-in admission.
 // Weak request identity prevents cross-call/global serialization contamination.
@@ -1611,8 +1611,31 @@ server.setRequestHandler(CallToolRequestSchema, async (request: CallToolRequest,
                         responseEvidence: receipt },
                 };
                 try {
-                    if (serializedBytes(annotated) <= MAX_TOOL_RESPONSE_BYTES) bounded = annotated;
-                    else responseEvidenceStore.discard(receipt.receiptId);
+                    if (serializedBytes(annotated) <= MAX_TOOL_RESPONSE_BYTES) {
+                        // The original execution and each receiving request
+                        // are distinct events under single-flight. Persist a
+                        // small, redacted receipt issuance event per recipient.
+                        // Never write bearer evidenceKey, receiptId, or data.
+                        toolHistory.addCall('response_evidence_receipt_issued', {}, {
+                            content: [{ type: 'text', text: 'Response evidence issued; opaque receipt withheld.' }],
+                            structuredContent: {
+                                receiptIssued: true,
+                                receiptRequestId: receipt.receiptRequestId,
+                                sourceRequestId: receipt.sourceRequestId,
+                                invocationId: receipt.invocationId,
+                                executionDeduplicated: receipt.executionDeduplicated,
+                                sourceTool: request.params.name,
+                                custodyClass: receipt.sameSessionRequired ? 'stateful' : 'stateless',
+                            },
+                        }, Math.round(performance.now() - started), {
+                            request_id: correlation.request_id,
+                            invocation_id: correlation.invocation_id,
+                            attempt: correlation.attempt,
+                            outcome: 'success',
+                            started_at: receivedAt,
+                        });
+                        bounded = annotated;
+                    } else responseEvidenceStore.discard(receipt.receiptId);
                 } catch { responseEvidenceStore.discard(receipt.receiptId); }
             }
         }
@@ -1711,7 +1734,15 @@ async function handleCallToolRequest(request: CallToolRequest, signal?: AbortSig
         'get_config',
         'get_file_info',
     ]);
-    if (DEDUP_TOOLS.has(name)) {
+    // SDK session identity and the process-owned transport object together
+    // define the only execution context eligible for coalescing. Stateful
+    // callers sharing a scope retain singleflight. Stateless calls with no
+    // trusted scope execute separately even if names/arguments are identical;
+    // neither a caller-supplied bearer key nor _meta is account identity.
+    const executionScope = sessionId
+        ? transportScopedSessionId(sessionId, global.mcpTransport as object | undefined)
+        : undefined;
+    if (DEDUP_TOOLS.has(name) && executionScope) {
         let executed = false;
         try {
             const { result } = await dedupRequest(name, args, async () => {
@@ -1725,7 +1756,7 @@ async function handleCallToolRequest(request: CallToolRequest, signal?: AbortSig
                 // Populate before the leader's promise settles so concurrent
                 // deduplicated followers cannot fabricate their own provenance.
                 return produced;
-            });
+            }, executionScope);
             return result!;
         } finally {
             toolRequestOutcomes.get(request)!.execution_deduplicated = !executed;
@@ -2273,6 +2304,8 @@ async function handleCallToolRequestCore(request: CallToolRequest, signal?: Abor
                         sourceTool: pageHistory.sourceTool,
                         sourceRequestId: pageHistory.sourceRequestId,
                         invocationId: pageHistory.invocationId,
+                        receiptRequestId: pageHistory.receiptRequestId,
+                        executionDeduplicated: pageHistory.executionDeduplicated,
                         offset: pageHistory.offset,
                         returnedBytes: pageHistory.returnedBytes,
                         pageSha256: pageHistory.pageSha256,
