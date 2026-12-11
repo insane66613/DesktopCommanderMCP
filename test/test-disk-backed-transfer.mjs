@@ -19,7 +19,8 @@ try {
   const digest = sha(bytes);
   test('RED/GREEN: stage exact source and resume chunks in arbitrary order with verified bytes', async () => {
     const m = await stageBinaryArtifact({ sourcePath: source, expectedSha256:digest, expectedByteCount:bytes.length });
-    assert.throws(() => retainNativeSnapshotBytes('legacy-large.zip', bytes, digest), /16 MiB/);
+    const aboveLegacyCeiling = Buffer.alloc(16 * 1024 * 1024 + 1);
+    assert.throws(() => retainNativeSnapshotBytes('legacy-large.zip', aboveLegacyCeiling, sha(aboveLegacyCeiling)), /16 MiB/);
     assert.equal(m.sha256,digest);
     assert.equal(m.chunkCount,3);
     assert.equal(m.byteCount,bytes.length);

@@ -31,7 +31,7 @@ This is a risk-triggered review and production acceptance requirement.
 | Artifact size | 512,000,000 bytes maximum (not a guaranteed ChatGPT upload ceiling) |
 | Concurrent staged artifacts | 8 |
 | Aggregate disk reservation | 2 GiB |
-| Chunk size | 8 MiB, last part may be smaller |
+| Chunk size | 4 MiB (native MCP acceptance verified), last part may be smaller |
 | Transfer expiration | 15 minutes, swept on subsequent transfer operations |
 | Existing native resource memory | 24 MiB across at most 3 links |
 | Existing MCP encoded-read rate | 48 MiB per 30 seconds |
@@ -64,3 +64,7 @@ boundary and actual host end-to-end assembly must be independently tested.
 Merge/deployment stays HOLD for high-risk shared transport changes without
 review, exact native acceptance, rollback and affected-service classification.
 No Portal restart for this tool change.
+
+**Native transport regression:** A synthetic 8 MiB resource closed the tested Windows
+MCP stdio session; 1 MiB and 4 MiB passed. Keep native resource chunks
+no larger than 4 MiB unless an independently tested transport increases it.

@@ -18,7 +18,7 @@ import { retainNativeSnapshotBytes } from './native-snapshot-resource.js';
 export const MAX_ARTIFACT_BYTES = 512_000_000;
 export const MAX_AGGREGATE_BYTES = 2 * 1024 * 1024 * 1024;
 export const MAX_TRANSFERS = 8;
-export const CHUNK_BYTES = 8 * 1024 * 1024;
+export const CHUNK_BYTES = 4 * 1024 * 1024;
 export const TRANSFER_TTL_MS = 15 * 60 * 1000;
 
 const ID_RE = /^[a-f0-9]{64}$/;
