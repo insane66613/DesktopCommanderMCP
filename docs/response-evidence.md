@@ -29,6 +29,11 @@ stdio server has one transport per process; the local HTTP bridge creates one
 independent child server per HTTP session, isolating its RAM cache. Stateless receipts
 remain inaccessible through stateful sessions, even with the key. The key is a
 **transferable bearer proof, not authenticated agent identity**.
+Original execution lineage is tracked separately from the receiving request.
+Deduplicated followers have their own receipt and receiving request ID but
+share the leader invocationId and sourceRequestId, with
+`executionDeduplicated: true`. These IDs are **process-local causal markers**,
+not proof of account/provider or human identity.
 Do not send the receipt or proof to logs or other clients. Pages must use
 the same service process/ingress.
 

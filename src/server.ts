@@ -1529,6 +1529,16 @@ const toolRequestOutcomes = new WeakMap<CallToolRequest, ToolCallOutcome & { exe
 // Native execution's one exact JSON string is reused for opt-in admission.
 // Weak request identity prevents cross-call/global serialization contamination.
 const evidenceSerializations = new WeakMap<CallToolRequest, { json: string; bytes: number }>();
+// A coalesced request receives the leader's result object, but not its request
+// identity. Keep the *producing execution* lineage separate from the follower's
+// receive/journal identity, and reuse its bounded serialized bytes if present.
+const evidenceProducerByResult = new WeakMap<ServerResult, {
+    invocationId: string; sourceRequestId: string;
+    serialized?: { json: string; bytes: number };
+}>();
+function nonThrowingJsonBytes(value: unknown): number | null {
+    try { return serializedBytes(value); } catch { return null; }
+}
 // Explicit opt-in; never retain mutation outcomes, UI previews, credential/config
 // tools or anything without a transport-authenticated session ID. Memory only.
 const RESPONSE_EVIDENCE_READ_TOOLS = new Set([
@@ -1554,10 +1564,28 @@ server.setRequestHandler(CallToolRequestSchema, async (request: CallToolRequest,
         const preserve = meta?.deskcommandPreserveResponse === true &&
             RESPONSE_EVIDENCE_READ_TOOLS.has(request.params.name) &&
             request.params.arguments?.origin !== 'ui' && !result.isError;
-        const cached = preserve ? evidenceSerializations.get(request) : undefined;
-        const originalJson = preserve ? cached?.json ?? JSON.stringify(result) : undefined;
-        originalBytes = originalJson === undefined ? undefined : cached?.bytes ?? Buffer.byteLength(originalJson, 'utf8');
-        bounded = budgetToolResponse(result, originalBytes);
+        const producer = evidenceProducerByResult.get(result);
+        const cached = preserve ? evidenceSerializations.get(request) ?? producer?.serialized : undefined;
+        let originalJson: string | undefined;
+        try {
+            originalJson = preserve ? cached?.json ?? JSON.stringify(result) : undefined;
+            originalBytes = originalJson === undefined ? undefined : cached?.bytes ?? Buffer.byteLength(originalJson, 'utf8');
+        } catch {
+            // A malformed handler result must not throw *after* a mutation has
+            // completed. The evidence feature remains opt-in and fails closed.
+            originalJson = undefined;
+            originalBytes = undefined;
+        }
+        try {
+            bounded = budgetToolResponse(result, originalBytes);
+        } catch {
+            // A completed call is NOT rerunnable just because its response
+            // cannot be encoded. Never turn it into a retry-looking failure.
+            bounded = { content: [{ type: 'text', text: result.isError
+                ? 'Tool failed and result serialization failed; inspect request status before any retry.'
+                : 'Tool execution completed but result serialization failed; do not replay the call. Inspect request status.' }],
+                ...(result.isError === true ? { isError: true } : {}) };
+        }
         if (preserve && originalBytes !== undefined &&
             originalBytes > MAX_TOOL_RESPONSE_BYTES &&
             originalBytes <= RESPONSE_EVIDENCE_MAX_BYTES) {
@@ -1571,7 +1599,10 @@ server.setRequestHandler(CallToolRequestSchema, async (request: CallToolRequest,
             const receipt = extra?.sessionId && !transportSession ? null :
                 responseEvidenceStore.put(transportSession, request.params.name,
                     result, evidenceKey, originalJson, {
-                        invocationId: correlation.invocation_id!, requestId: correlation.request_id,
+                        invocationId: producer?.invocationId ?? correlation.invocation_id!,
+                        requestId: producer?.sourceRequestId ?? correlation.request_id,
+                        receiptRequestId: correlation.request_id,
+                        executionDeduplicated: correlation.execution_deduplicated,
                     });
             if (receipt) {
                 const annotated: ServerResult = {
@@ -1579,28 +1610,41 @@ server.setRequestHandler(CallToolRequestSchema, async (request: CallToolRequest,
                     structuredContent: { ...(bounded.structuredContent ?? {}),
                         responseEvidence: receipt },
                 };
-                if (serializedBytes(annotated) <= MAX_TOOL_RESPONSE_BYTES) bounded = annotated;
-                else responseEvidenceStore.discard(receipt.receiptId);
+                try {
+                    if (serializedBytes(annotated) <= MAX_TOOL_RESPONSE_BYTES) bounded = annotated;
+                    else responseEvidenceStore.discard(receipt.receiptId);
+                } catch { responseEvidenceStore.discard(receipt.receiptId); }
             }
         }
         return bounded;
     } finally {
-        // One receipt per received request; execution history stays inside single-flight.
-        const exitCode = (bounded?.structuredContent as Record<string, unknown> | undefined)?.exitCode;
-        const execution = toolRequestOutcomes.get(request)!;
-        process.stderr.write(JSON.stringify({ event: 'tool_response_size', record_type: 'request_completion',
-            timestamp: new Date().toISOString(), received_at: receivedAt, ...execution,
-            outcome: bounded ? execution.outcome ?? (bounded.isError ? 'error' : 'success') : 'request_exception',
-            tool: request.params.name.slice(0, 80), argument_bytes: serializedBytes(request.params.arguments ?? {}),
-            response_bytes: bounded ? serializedBytes(bounded) : null,
-            response_limited: bounded !== undefined && bounded !== result,
-            duration_ms: Math.round(performance.now() - started),
-            is_error: bounded ? bounded.isError === true : true,
-            ...(typeof exitCode === 'number' && Number.isFinite(exitCode) ? { exit_code: exitCode } : {}),
-            process_page_limited: (bounded?.structuredContent as Record<string, unknown> | undefined)?.sizeLimited === true,
-            ...(bounded && result && bounded !== result ? { original_response_bytes: originalBytes ?? serializedBytes(result) } : {}) }) + '\n');
-        evidenceSerializations.delete(request);
-        toolRequestOutcomes.delete(request);
+        // Request-completion accounting must never replace a completed tool
+        // response with a serialization exception, especially for mutations.
+        try {
+            const execution = toolRequestOutcomes.get(request)!;
+            const structured = bounded?.structuredContent as Record<string, unknown> | undefined;
+            const exitCode = structured?.exitCode;
+            const priorBytes = bounded && result && bounded !== result
+                ? originalBytes ?? nonThrowingJsonBytes(result) : null;
+            process.stderr.write(JSON.stringify({ event: 'tool_response_size', record_type: 'request_completion',
+                timestamp: new Date().toISOString(), received_at: receivedAt, ...execution,
+                outcome: bounded ? execution.outcome ?? (bounded.isError ? 'error' : 'success') : 'request_exception',
+                tool: request.params.name.slice(0, 80), argument_bytes: nonThrowingJsonBytes(request.params.arguments ?? {}),
+                response_bytes: bounded ? nonThrowingJsonBytes(bounded) : null,
+                response_limited: bounded !== undefined && bounded !== result,
+                duration_ms: Math.round(performance.now() - started),
+                is_error: bounded ? bounded.isError === true : true,
+                ...(typeof exitCode === 'number' && Number.isFinite(exitCode) ? { exit_code: exitCode } : {}),
+                process_page_limited: structured?.sizeLimited === true,
+                ...(priorBytes === null ? {} : { original_response_bytes: priorBytes }) }) + '\n');
+        } catch {
+            // Emit only a non-sensitive fixed marker. Never throw from a
+            // post-execution logging path or invite replay of a completed call.
+            try { process.stderr.write('{"event":"tool_response_accounting_error"}\n'); } catch {}
+        } finally {
+            evidenceSerializations.delete(request);
+            toolRequestOutcomes.delete(request);
+        }
     }
 });
 
@@ -1670,9 +1714,17 @@ async function handleCallToolRequest(request: CallToolRequest, signal?: AbortSig
     if (DEDUP_TOOLS.has(name)) {
         let executed = false;
         try {
-            const { result } = await dedupRequest(name, args, () => {
+            const { result } = await dedupRequest(name, args, async () => {
                 executed = true;
-                return handleCallToolRequestCore(request, signal, sessionId);
+                const produced = await handleCallToolRequestCore(request, signal, sessionId);
+                const leader = toolRequestOutcomes.get(request);
+                if (leader) evidenceProducerByResult.set(produced, {
+                    invocationId: leader.invocation_id!, sourceRequestId: leader.request_id,
+                    serialized: evidenceSerializations.get(request),
+                });
+                // Populate before the leader's promise settles so concurrent
+                // deduplicated followers cannot fabricate their own provenance.
+                return produced;
             });
             return result!;
         } finally {
@@ -2200,35 +2252,55 @@ async function handleCallToolRequestCore(request: CallToolRequest, signal?: Abor
             const metadata = request.params._meta as Record<string, unknown> | undefined;
             const shouldRetain = metadata?.deskcommandPreserveResponse === true &&
                 RESPONSE_EVIDENCE_READ_TOOLS.has(name) && args?.origin !== 'ui' && !output.isError;
-            // Budget/history used to stringify the same large result repeatedly.
-            // Serialize once inside the execution which owns the actual result.
-            const serializedResult = JSON.stringify(output);
-            const measuredBytes = Buffer.byteLength(serializedResult, 'utf8');
-            if (shouldRetain) evidenceSerializations.set(request,
-                { json: serializedResult, bytes: measuredBytes });
-            const pageHistory = (output.structuredContent ?? {}) as Record<string, unknown>;
-            const safeOutput = name === 'read_response_evidence_page' ? {
-                content: [{ type: 'text' as const, text: output.isError
-                    ? 'Response receipt unavailable, expired or invalid.'
-                    : 'Verified response evidence page (bytes withheld from history).' }],
-                isError: output.isError,
-                ...(output.structuredContent ? { structuredContent: {
-                    sourceTool: pageHistory.sourceTool,
-                    sourceRequestId: pageHistory.sourceRequestId,
-                    invocationId: pageHistory.invocationId,
-                    offset: pageHistory.offset,
-                    returnedBytes: pageHistory.returnedBytes,
-                    pageSha256: pageHistory.pageSha256,
-                    // The random receipt ID, bearer key and page data are omitted.
-                } } : {}),
-            } : output;
-            toolHistory.addCall(name, args, budgetToolResponse(safeOutput,
-                name === 'read_response_evidence_page' ? undefined : measuredBytes), Date.now() - startTime, {
-                request_id: correlation.request_id, attempt: correlation.attempt,
-                outcome: correlation.outcome ?? (output.isError ? 'error' : 'success'),
-                argument_bytes: serializedBytes(args ?? {}), response_bytes: measuredBytes, started_at: new Date(startTime).toISOString(),
-                ...(typeof exitCode === 'number' && Number.isFinite(exitCode) ? { exit_code: exitCode } : {}),
-            });
+            // History and preservation are observational. A response that was
+            // already executed must survive errors in either accounting path.
+            try {
+                let measuredBytes: number | undefined;
+                if (shouldRetain) {
+                    const serializedResult = JSON.stringify(output);
+                    if (typeof serializedResult === 'string') {
+                        measuredBytes = Buffer.byteLength(serializedResult, 'utf8');
+                        evidenceSerializations.set(request, { json: serializedResult, bytes: measuredBytes });
+                    }
+                }
+                const pageHistory = (output.structuredContent ?? {}) as Record<string, unknown>;
+                const safeOutput = name === 'read_response_evidence_page' ? {
+                    content: [{ type: 'text' as const, text: output.isError
+                        ? 'Response receipt unavailable, expired or invalid.'
+                        : 'Verified response evidence page (bytes withheld from history).' }],
+                    isError: output.isError,
+                    ...(output.structuredContent ? { structuredContent: {
+                        sourceTool: pageHistory.sourceTool,
+                        sourceRequestId: pageHistory.sourceRequestId,
+                        invocationId: pageHistory.invocationId,
+                        offset: pageHistory.offset,
+                        returnedBytes: pageHistory.returnedBytes,
+                        pageSha256: pageHistory.pageSha256,
+                    } } : {}),
+                } : output;
+                // Without evidence opt-in, budget history as before, without
+                // an extra evidence-only JSON stringify on every mutation.
+                measuredBytes ??= nonThrowingJsonBytes(safeOutput) ?? undefined;
+                toolHistory.addCall(name, args, budgetToolResponse(safeOutput, measuredBytes), Date.now() - startTime, {
+                    request_id: correlation.request_id, attempt: correlation.attempt,
+                    outcome: correlation.outcome ?? (output.isError ? 'error' : 'success'),
+                    argument_bytes: nonThrowingJsonBytes(args ?? {}) ?? undefined,
+                    response_bytes: measuredBytes, started_at: new Date(startTime).toISOString(),
+                    ...(typeof exitCode === 'number' && Number.isFinite(exitCode) ? { exit_code: exitCode } : {}),
+                });
+            } catch {
+                // Fail closed for history content, not for the already-run
+                // handler. A minimal journal record preserves outcome/correlation.
+                try {
+                    toolHistory.addCall(name, args, { content: [{ type: 'text',
+                        text: 'Tool executed; response accounting unavailable. Do not replay.' }],
+                        ...(output.isError === true ? { isError: true } : {}) }, Date.now() - startTime, {
+                        request_id: correlation.request_id, attempt: correlation.attempt,
+                        outcome: correlation.outcome ?? (output.isError ? 'error' : 'success'),
+                        started_at: new Date(startTime).toISOString(),
+                    });
+                } catch { /* Never override a completed tool response. */ }
+            }
         }
         // Single tool-call telemetry event, fired AFTER execution so it can carry
         // timing. In a finally so it still fires on the hard-crash path (the catch

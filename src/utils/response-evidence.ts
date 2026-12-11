@@ -35,6 +35,7 @@ type Entry = {
   bytes: Buffer; binding: string; sourceTool: string;
   sha256: string; expiresAt: number; elapsedDeadline: number;
   invocationId: string; sourceRequestId: string;
+  receiptRequestId: string; executionDeduplicated: boolean;
 };
 export class ResponseEvidenceStore {
   private entries = new Map<string, Entry>();
@@ -90,7 +91,8 @@ export class ResponseEvidenceStore {
   }
   put(sessionId: string | undefined, sourceTool: string, result: ServerResult,
     evidenceKey?: string, serializedJson?: string,
-    origin?: { invocationId: string; requestId: string }) {
+    origin?: { invocationId: string; requestId: string;
+      receiptRequestId?: string; executionDeduplicated?: boolean }) {
     const binding = this.binding(sessionId, evidenceKey);
     if (!binding || !sourceTool || result.isError === true) return null;
     let serialized: string;
@@ -110,11 +112,15 @@ export class ResponseEvidenceStore {
     this.entries.set(receiptId, { bytes: raw, binding, sourceTool, sha256,
       expiresAt, elapsedDeadline,
       invocationId: origin?.invocationId ?? randomBytes(16).toString('hex'),
-      sourceRequestId: origin?.requestId ?? randomBytes(16).toString('hex') });
+      sourceRequestId: origin?.requestId ?? randomBytes(16).toString('hex'),
+      receiptRequestId: origin?.receiptRequestId ?? origin?.requestId ?? randomBytes(16).toString('hex'),
+      executionDeduplicated: origin?.executionDeduplicated === true });
     this.occupied += raw.length;
     return { receiptId, sourceTool, sha256, totalBytes: raw.length,
       invocationId: this.entries.get(receiptId)!.invocationId,
       sourceRequestId: this.entries.get(receiptId)!.sourceRequestId,
+      receiptRequestId: this.entries.get(receiptId)!.receiptRequestId,
+      executionDeduplicated: this.entries.get(receiptId)!.executionDeduplicated,
       expiresAt: new Date(expiresAt).toISOString(), maxPageBytes: RESPONSE_EVIDENCE_PAGE_BYTES,
       storage: 'process_memory' as const,
       sameSessionRequired: binding.startsWith('session:'),
@@ -141,6 +147,8 @@ export class ResponseEvidenceStore {
     return {
       success: true, receiptId: input.receiptId, sourceTool: item.sourceTool,
       invocationId: item.invocationId, sourceRequestId: item.sourceRequestId,
+      receiptRequestId: item.receiptRequestId,
+      executionDeduplicated: item.executionDeduplicated,
       encoding: 'base64' as const, data: slice.toString('base64'),
       offset, returnedBytes: slice.length, totalBytes: item.bytes.length,
       sha256: item.sha256, pageSha256: digest(slice),
