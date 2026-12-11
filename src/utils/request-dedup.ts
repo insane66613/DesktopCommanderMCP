@@ -50,8 +50,12 @@ export async function dedupRequest<T>(
   toolName: string,
   args: unknown,
   fn: () => Promise<T>,
+  trustedScope?: string,
 ): Promise<{ result: T | undefined; deduplicated: boolean }> {
-  const key = buildDedupKey(toolName, args);
+  // The generic utility retains its original direct-call contract. The MCP
+  // ingress always supplies a server-owned execution scope or skips coalescing.
+  const key = (trustedScope === undefined ? 'legacy:' : `scope:${trustedScope}:`) +
+    buildDedupKey(toolName, args);
   const existing = inFlight.get(key);
   if (existing) {
     dedupHitCount++;
