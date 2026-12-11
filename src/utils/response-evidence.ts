@@ -1,4 +1,5 @@
 import { createHash, randomBytes } from 'node:crypto';
+import { performance } from 'node:perf_hooks';
 import type { ServerResult } from '../types.js';
 
 /** Session-local opt-in, RAM-only lossless overflow cache. No disk, timers, indexing or mutation replay. */
@@ -16,16 +17,19 @@ export type EvidencePageRequest = {
 };
 type Entry = {
   bytes: Buffer; binding: string; sourceTool: string;
-  sha256: string; expiresAt: number;
+  sha256: string; expiresAt: number; elapsedDeadline: number;
 };
 export class ResponseEvidenceStore {
   private entries = new Map<string, Entry>();
   private occupied = 0;
-  constructor(private readonly clock: () => number = Date.now) {}
+  constructor(
+    private readonly wallClock: () => number = Date.now,
+    private readonly elapsedClock: () => number = () => performance.now(),
+  ) {}
   private sweep() {
-    const now = this.clock();
+    const now = this.elapsedClock();
     for (const [id, value] of this.entries) {
-      if (value.expiresAt <= now) this.remove(id);
+      if (value.elapsedDeadline <= now) this.remove(id);
     }
   }
   private remove(id: string) {
@@ -63,8 +67,10 @@ export class ResponseEvidenceStore {
     this.evictToFit(raw.length);
     const receiptId = randomBytes(32).toString('base64url');
     const sha256 = digest(raw);
-    const expiresAt = this.clock() + RESPONSE_EVIDENCE_TTL_MS;
-    this.entries.set(receiptId, { bytes: raw, binding, sourceTool, sha256, expiresAt });
+    const expiresAt = this.wallClock() + RESPONSE_EVIDENCE_TTL_MS;
+    const elapsedDeadline = this.elapsedClock() + RESPONSE_EVIDENCE_TTL_MS;
+    this.entries.set(receiptId, { bytes: raw, binding, sourceTool, sha256,
+      expiresAt, elapsedDeadline });
     this.occupied += raw.length;
     return { receiptId, sourceTool, sha256, totalBytes: raw.length,
       expiresAt: new Date(expiresAt).toISOString(), maxPageBytes: RESPONSE_EVIDENCE_PAGE_BYTES,

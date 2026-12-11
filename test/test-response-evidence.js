@@ -7,7 +7,7 @@ import { outputSchemaForTool } from '../dist/output-schemas.js';
 import { AjvJsonSchemaValidator } from '@modelcontextprotocol/sdk/validation/ajv';
 const sha = data => createHash('sha256').update(data).digest('hex');
 let now = 100000;
-const store = new ResponseEvidenceStore(() => now);
+const store = new ResponseEvidenceStore(() => now, () => now);
 const contents = '\"\\😀é漢\n'.repeat(16000);
 const result = { content: [{type:'text',text:contents}],
   structuredContent:{ success:true, content:contents, status:'DONE', items:[{raw:contents}]} };
@@ -88,12 +88,46 @@ store.discard(stateful.receiptId);
 assert.deepEqual(store.metrics(),{entries:0,bytes:0});
 assert.equal(store.put('client-A','read_file',{content:[{type:'text',
   text:'a'.repeat(RESPONSE_EVIDENCE_MAX_BYTES+1)}]}),null,'reject oversized');
+const quotaTickets=[];
 for(let i=0;i<RESPONSE_EVIDENCE_MAX_ENTRIES+10;i++)
-  store.put('client-'+i,'list_directory',{content:[{type:'text',
-    text:String(i).repeat(500000)}]});
+  quotaTickets.push(store.put('client-'+i,'list_directory',{content:[{type:'text',
+    text:String(i).repeat(500000)}]}));
 const metrics=store.metrics();
 assert(metrics.entries<=RESPONSE_EVIDENCE_MAX_ENTRIES);
 assert(metrics.bytes<=RESPONSE_EVIDENCE_TOTAL_BYTES);
+assert.throws(()=>store.page('client-0',{receiptId:quotaTickets[0].receiptId}),
+  /invalid|expired/i,'oldest receipt must be inaccessible after quota eviction');
+const newest=quotaTickets.at(-1);
+assert.equal(store.page('client-'+(RESPONSE_EVIDENCE_MAX_ENTRIES+9),
+  {receiptId:newest.receiptId}).success,true,'newest receipt survives quota eviction');
 store.clear();
 assert.deepEqual(store.metrics(),{entries:0,bytes:0});
+// Elapsed retention must resist system-clock corrections in either direction.
+let wall = Date.UTC(2026, 11, 10, 22, 0, 0);
+let elapsed = 1000;
+const rollbackStore = new ResponseEvidenceStore(() => wall, () => elapsed);
+const clockFixture = {content:[{type:'text',text:'confidential bounded evidence'}]};
+const rollbackTicket = rollbackStore.put('rollback','read_file',clockFixture);
+assert.equal(rollbackTicket.expiresAt,
+  new Date(wall+RESPONSE_EVIDENCE_TTL_MS).toISOString(),
+  'expiresAt is informational wall-clock timestamp');
+wall -= 60*60*1000;
+elapsed += RESPONSE_EVIDENCE_TTL_MS+1;
+assert.throws(()=>rollbackStore.page('rollback',{receiptId:rollbackTicket.receiptId}),
+  /invalid|expired/i,'backward system clock correction must not extend retention');
+assert.deepEqual(rollbackStore.metrics(),{entries:0,bytes:0});
+
+wall = Date.UTC(2026, 11, 10, 22, 0, 0);
+elapsed = 10000;
+const forwardStore = new ResponseEvidenceStore(() => wall, () => elapsed);
+const forwardTicket = forwardStore.put('forward','read_file',clockFixture);
+wall += 365*24*60*60*1000;
+elapsed += RESPONSE_EVIDENCE_TTL_MS-1;
+assert.equal(forwardStore.page('forward',{receiptId:forwardTicket.receiptId}).success,true,
+  'forward system clock jump must not prematurely expire valid evidence');
+assert.equal(forwardStore.metrics().entries,1);
+elapsed += 2;
+assert.throws(()=>forwardStore.page('forward',{receiptId:forwardTicket.receiptId}),
+  /invalid|expired/i,'monotonic deadline must still expire at fixed elapsed age');
+assert.deepEqual(forwardStore.metrics(),{entries:0,bytes:0});
 console.log('PASS session-bound response evidence, strict MCP JSON schema, lossless binary paging, expiry, quotas and failures');

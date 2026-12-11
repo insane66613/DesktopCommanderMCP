@@ -12,7 +12,7 @@ Only if the output exceeds 32 KiB, succeeds, has a trusted transport
 
 The bounded fallback response then contains `structuredContent.responseEvidence`
 with a cryptographically random receipt ID, exact SHA-256, byte count,
-expiry and max page size. No credential or source contents are indexed or
+informational expiry and max page size. The receipt's `expiresAt` is a wall-clock ISO timestamp for display; actual page accessibility is enforced by a separate monotonic elapsed-time deadline, so system-clock jumps cannot extend or prematurely end the five-minute lifetime. No credential or source contents are indexed or
 written to a new file. This is **not** durable through service restart,
 cross-agent context, an unrestricted remote resource, or permission to replay
 a historical mutation. Where the MCP transport provides no stable session ID,
@@ -49,9 +49,13 @@ paging remains preferable where available. Mutations, configuration,
 credential/history and UI preview tools are excluded.
 
 ## Budgets and failure semantics
-At most 16 receipts, 8 MiB in aggregate, 2 MiB per receipt, fixed
-five-minute expiry and 6,144 raw bytes per page. Oldest items are evicted
-when quotas require. Eviction and expiry happen on reads/writes; there is no
+At most 16 receipts, 8 MiB in aggregate, 2 MiB per receipt, a fixed
+five-minute monotonic *accessibility* deadline and 6,144 raw bytes per page. The
+`expiresAt` field is an informational wall-clock estimate captured when the ticket
+is created; a later system-clock jump can make it differ from elapsed expiry.
+Oldest items are evicted when quotas require. Expired receipts become inaccessible
+on the next read or write, which also zeroes retained bytes; without a subsequent
+call, a buffer may remain in bounded process RAM past its nominal TTL. There is no
 background scheduler. Oversized, failed, unbound (no session or valid key) or ineligible responses
 keep the old bounded fallback without implying that raw bytes survived.
 No result can be looked up by a filename, tool name or user-supplied label.
