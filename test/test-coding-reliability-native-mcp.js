@@ -42,11 +42,12 @@ try {
   });
   await client.connect(transport);
   const listed = await client.listTools();
-  assert.equal(listed.tools.length, 37, 'MCP release inventory must include session-local evidence paging and existing tools');
+  assert.equal(listed.tools.length, 40, 'MCP release inventory must include session-local evidence paging and existing tools');
   assert.ok(listed.tools.some(t => t.name === 'query_context_index'),
     'Native MCP context query tool must be discoverable');
   for (const name of ['inspect_repo_identity', 'stage_repo_patch', 'inspect_source_batch',
-    'summarize_test_log', 'get_coding_efficiency']) {
+    'summarize_test_log', 'get_coding_efficiency',
+    'stage_binary_artifact', 'get_binary_artifact_chunk', 'close_binary_artifact']) {
     const tool = listed.tools.find(t => t.name === name);
     assert.ok(tool, 'Missing native MCP tool: ' + name);
     assert.equal(tool.inputSchema?.type, 'object');
