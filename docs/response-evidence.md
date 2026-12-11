@@ -19,8 +19,14 @@ a historical mutation. Where the MCP transport provides no stable session ID,
 clients must generate a separate cryptographically random 32-byte base64url
 `deskcommandEvidenceKey` and supply it with the original opt-in request.
 Only its hash is retained, and the same proof must be passed to the page tool.
-When a stable transport session is available, it always takes precedence and a
-supplied bearer key cannot downgrade the session binding. Stateless receipts
+When a trusted transport-owned session is available, it always takes precedence and a
+supplied bearer key cannot downgrade the session binding. Stateful scope is
+constructed from the server's transport object and MCP-provided session ID,
+not caller arguments or `_meta`. A session without a trusted transport object
+is ineligible; it cannot silently fall back to bearer mode. This is not
+authentication of a human, provider account, or remote identity. The existing
+stdio server has one transport per process; the local HTTP bridge creates one
+independent child server per HTTP session, isolating its RAM cache. Stateless receipts
 remain inaccessible through stateful sessions, even with the key. The key is a
 **transferable bearer proof, not authenticated agent identity**.
 Do not send the receipt or proof to logs or other clients. Pages must use
@@ -49,11 +55,11 @@ paging remains preferable where available. Mutations, configuration,
 credential/history and UI preview tools are excluded.
 
 ## Budgets and failure semantics
-At most 16 receipts, 8 MiB in aggregate, 2 MiB per receipt, a fixed
+At most 16 receipts, 8 MiB in aggregate, 4 receipts/4 MiB per binding, 2 MiB per receipt, a fixed
 five-minute monotonic *accessibility* deadline and 6,144 raw bytes per page. The
 `expiresAt` field is an informational wall-clock estimate captured when the ticket
 is created; a later system-clock jump can make it differ from elapsed expiry.
-Oldest items are evicted when quotas require. Expired receipts become inaccessible
+The allocating custody's oldest receipts are evicted first; global saturation refuses the new receipt rather than evicting another custody's bytes. No binding has an unconditional global reservation. Expired receipts become inaccessible
 on the next read or write, which also zeroes retained bytes; without a subsequent
 call, a buffer may remain in bounded process RAM past its nominal TTL. There is no
 background scheduler. Oversized, failed, unbound (no session or valid key) or ineligible responses
@@ -67,3 +73,16 @@ output schema and byte-for-byte paging under authenticated session and
 foreign-session rejection. Native HTTP acceptance must demonstrate matching
 same-session retrieval and failed foreign-session access before protected
 promotion. Actual model tokens are not measured by response byte counts.
+
+## Causality and journal privacy
+Each retained receipt carries a server-generated invocation ID and the
+request correlation ID. Pages expose these IDs to relate reconstruction to the
+original tool-history record. This is process-local call causality, not an
+independent durable audit or proof of a remote provider/account. Page calls
+follow the normal request history, with receipt ID, bearer key and base64
+content redacted from persistent history and argument logs. UI-origin hints
+in tool arguments are caller claims, not authentication boundaries; opt-in and
+the read-tool allowlist remain mandatory. In a stateless transport the evidence
+key is transferable; keep it confidential. The 2 MiB admission cap limits the
+retained byte Buffer, not the size of a result already constructed by a tool
+handler. The server reuses one JSON serialization for eligible results.

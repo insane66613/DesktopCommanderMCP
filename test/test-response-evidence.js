@@ -95,11 +95,10 @@ for(let i=0;i<RESPONSE_EVIDENCE_MAX_ENTRIES+10;i++)
 const metrics=store.metrics();
 assert(metrics.entries<=RESPONSE_EVIDENCE_MAX_ENTRIES);
 assert(metrics.bytes<=RESPONSE_EVIDENCE_TOTAL_BYTES);
-assert.throws(()=>store.page('client-0',{receiptId:quotaTickets[0].receiptId}),
-  /invalid|expired/i,'oldest receipt must be inaccessible after quota eviction');
-const newest=quotaTickets.at(-1);
-assert.equal(store.page('client-'+(RESPONSE_EVIDENCE_MAX_ENTRIES+9),
-  {receiptId:newest.receiptId}).success,true,'newest receipt survives quota eviction');
+assert.equal(store.page('client-0',{receiptId:quotaTickets[0].receiptId}).success,
+  true, 'unrelated binding retains its receipt at global capacity');
+assert.equal(quotaTickets.at(-1),null,
+  'new custody is refused when globally full rather than evicting foreigners');
 store.clear();
 assert.deepEqual(store.metrics(),{entries:0,bytes:0});
 // Elapsed retention must resist system-clock corrections in either direction.
@@ -130,4 +129,65 @@ elapsed += 2;
 assert.throws(()=>forwardStore.page('forward',{receiptId:forwardTicket.receiptId}),
   /invalid|expired/i,'monotonic deadline must still expire at fixed elapsed age');
 assert.deepEqual(forwardStore.metrics(),{entries:0,bytes:0});
+
+// Session text is not a custody principal; server-owned transport instance is.
+const { transportScopedSessionId } = await import('../dist/utils/response-evidence.js');
+const t1 = {}, t2 = {};
+const scopedA = transportScopedSessionId('collision', t1);
+const scopedB = transportScopedSessionId('collision', t2);
+assert.equal(scopedA, transportScopedSessionId('collision', t1));
+assert.notEqual(scopedA, scopedB);
+assert.equal(transportScopedSessionId('collision', undefined),undefined);
+const scopedStore=new ResponseEvidenceStore();
+const scopedTicket=scopedStore.put(scopedA,'read_file',result);
+assert.equal(scopedStore.page(scopedA,{receiptId:scopedTicket.receiptId}).success,true);
+assert.throws(()=>scopedStore.page(scopedB,{receiptId:scopedTicket.receiptId}),/invalid|expired/i);
+scopedStore.clear();
+// Flooding a single custody removes its own oldest entries; foreign custody survives.
+const fair = new ResponseEvidenceStore();
+const foreign = fair.put('other','read_file',result);
+const floodTickets=[];
+for(let i=0;i<14;i++) floodTickets.push(fair.put('flood','read_file',result));
+assert.equal(fair.page('other',{receiptId:foreign.receiptId}).success,true);
+assert.throws(()=>fair.page('flood',{receiptId:floodTickets[0].receiptId}),/invalid|expired/i);
+assert.equal(fair.page('flood',{receiptId:floodTickets.at(-1).receiptId}).success,true);
+assert(fair.metrics().entries<=5);
+const otherKey='K'.repeat(43), floodKey='F'.repeat(43);
+const oldKeyReceipt=fair.put(undefined,'read_multiple_files',result,otherKey);
+for(let i=0;i<14;i++) fair.put(undefined,'read_file',result,floodKey);
+assert.equal(fair.page(undefined,{receiptId:oldKeyReceipt.receiptId,evidenceKey:otherKey}).success,true);
+assert(fair.metrics().bytes<=RESPONSE_EVIDENCE_TOTAL_BYTES);
+// Producer lineage is stable across every page of a receipt and distinct per invocation.
+const prod=fair.put('trace','read_file',result,undefined,undefined,
+  {invocationId:'a'.repeat(32),requestId:'b'.repeat(32)});
+const record=fair.page('trace',{receiptId:prod.receiptId});
+assert.equal(record.invocationId,'a'.repeat(32));
+assert.equal(record.sourceRequestId,'b'.repeat(32));
+assert.equal(prod.invocationId,record.invocationId);
+const prod2=fair.put('trace','read_file',result,undefined,undefined,
+  {invocationId:'c'.repeat(32),requestId:'d'.repeat(32)});
+assert.notEqual(prod2.invocationId,prod.invocationId);
+// A global rejection may not evict existing evidence even from its own custody.
+const congested = new ResponseEvidenceStore();
+const keptReceipt = congested.put('existing','read_file',result);
+for(let i=0;i<15;i++) congested.put('other-'+i,'read_file',{
+  content:[{type:'text',text:'z'.repeat(490000)}]});
+const beforeRefusal = congested.metrics();
+assert.equal(congested.put('existing','read_file',{content:[{type:'text',text:'z'.repeat(2000000)}]}),null);
+assert.equal(congested.page('existing',{receiptId:keptReceipt.receiptId}).success,true);
+assert.deepEqual(congested.metrics(),beforeRefusal);
+congested.clear();
+fair.clear();
+// Caller-prepared JSON is reused. This object must never be re-serialized.
+const serialized=JSON.stringify(result);
+const throwsIfSerialized={ toJSON(){throw Error('unnecessary second serialization')} };
+const reused=fair.put('reused','read_file',throwsIfSerialized,undefined,serialized);
+assert.equal(reused.sha256,sha(Buffer.from(serialized)));
+// Rejected oversized writes never materialize a retained entry.
+const count=fair.metrics();
+assert.equal(fair.put('too-large','read_file',{content:[{type:'text',text:'x'.repeat(30*1024*1024)}]}),null);
+assert.deepEqual(fair.metrics(),count);
+fair.clear();
+console.log('PASS transport-scoped custody, fair per-binding quotas, source lineage, single serialization and oversize admission');
+
 console.log('PASS session-bound response evidence, strict MCP JSON schema, lossless binary paging, expiry, quotas and failures');

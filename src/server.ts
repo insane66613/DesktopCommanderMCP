@@ -1514,14 +1514,21 @@ server.setRequestHandler(ListToolsRequestSchema, async () => {
 import * as handlers from './handlers/index.js';
 import { ServerResult } from './types.js';
 import { budgetToolResponse, serializedBytes, MAX_TOOL_RESPONSE_BYTES } from './utils/response-budget.js';
-import { responseEvidenceStore } from './utils/response-evidence.js';
+import { responseEvidenceStore, transportScopedSessionId, RESPONSE_EVIDENCE_MAX_BYTES } from './utils/response-evidence.js';
+import { randomBytes } from 'node:crypto';
 
 server.setRequestHandler(SetLevelRequestSchema, async (request) => {
     global.mcpTransport?.setLogLevel(request.params.level);
     return {};
 });
 
+// One SDK server transport per process: closing it invalidates all RAM-only
+// evidence immediately, with no cross-process or Portal mutation.
+server.onclose = () => responseEvidenceStore.clear();
 const toolRequestOutcomes = new WeakMap<CallToolRequest, ToolCallOutcome & { execution_deduplicated: boolean }>();
+// Native execution's one exact JSON string is reused for opt-in admission.
+// Weak request identity prevents cross-call/global serialization contamination.
+const evidenceSerializations = new WeakMap<CallToolRequest, { json: string; bytes: number }>();
 // Explicit opt-in; never retain mutation outcomes, UI previews, credential/config
 // tools or anything without a transport-authenticated session ID. Memory only.
 const RESPONSE_EVIDENCE_READ_TOOLS = new Set([
@@ -1532,37 +1539,40 @@ const RESPONSE_EVIDENCE_READ_TOOLS = new Set([
 server.setRequestHandler(CallToolRequestSchema, async (request: CallToolRequest, extra): Promise<ServerResult> => {
     const started = performance.now();
     const receivedAt = new Date().toISOString();
-    const correlation = { ...toolRequestCorrelation(request.params._meta), execution_deduplicated: false };
+    const correlation = { ...toolRequestCorrelation(request.params._meta),
+        invocation_id: randomBytes(16).toString('hex'), execution_deduplicated: false };
     toolRequestOutcomes.set(request, correlation);
     let result: ServerResult | undefined;
     let bounded: ServerResult | undefined;
+    let originalBytes: number | undefined;
     try {
-        if (request.params.name === 'read_response_evidence_page') {
-            try {
-                const parsed = ReadResponseEvidencePageArgsSchema.parse(request.params.arguments ?? {});
-                const page = responseEvidenceStore.page(extra?.sessionId, parsed);
-                result = {
-                    content: [{ type: 'text', text: 'Verified response evidence page; exact base64 JSON bytes and hashes in structuredContent.' }],
-                    structuredContent: page,
-                };
-            } catch {
-                // Do not reveal whether a foreign session's ticket exists.
-                result = { content: [{ type: 'text', text: 'Response receipt unavailable, expired or invalid.' }], isError: true };
-            }
-        } else {
-            result = await executeCallToolRequest(request, extra?.signal);
-        }
-        bounded = budgetToolResponse(result);
+        result = await executeCallToolRequest(request, extra?.signal, extra?.sessionId);
+        // A full JSON serialization is needed for a lossless opted-in response.
+        // Reuse it for admission and evidence retention; never allocate a raw
+        // Buffer for an oversized, rejected response.
         const meta = request.params._meta as Record<string, unknown> | undefined;
-        if (meta?.deskcommandPreserveResponse === true &&
+        const preserve = meta?.deskcommandPreserveResponse === true &&
             RESPONSE_EVIDENCE_READ_TOOLS.has(request.params.name) &&
-            request.params.arguments?.origin !== 'ui' &&
-            serializedBytes(result) > MAX_TOOL_RESPONSE_BYTES &&
-            !result.isError) {
+            request.params.arguments?.origin !== 'ui' && !result.isError;
+        const cached = preserve ? evidenceSerializations.get(request) : undefined;
+        const originalJson = preserve ? cached?.json ?? JSON.stringify(result) : undefined;
+        originalBytes = originalJson === undefined ? undefined : cached?.bytes ?? Buffer.byteLength(originalJson, 'utf8');
+        bounded = budgetToolResponse(result, originalBytes);
+        if (preserve && originalBytes !== undefined &&
+            originalBytes > MAX_TOOL_RESPONSE_BYTES &&
+            originalBytes <= RESPONSE_EVIDENCE_MAX_BYTES) {
             const evidenceKey = typeof meta?.deskcommandEvidenceKey === 'string'
                 ? meta.deskcommandEvidenceKey : undefined;
-            const receipt = responseEvidenceStore.put(extra?.sessionId,
-                request.params.name, result, evidenceKey);
+            const transportSession = extra?.sessionId
+                ? transportScopedSessionId(extra.sessionId, global.mcpTransport as object | undefined)
+                : undefined;
+            // A claimed session without an authenticated transport instance
+            // must not silently fall back to the transferable bearer-key path.
+            const receipt = extra?.sessionId && !transportSession ? null :
+                responseEvidenceStore.put(transportSession, request.params.name,
+                    result, evidenceKey, originalJson, {
+                        invocationId: correlation.invocation_id!, requestId: correlation.request_id,
+                    });
             if (receipt) {
                 const annotated: ServerResult = {
                     ...bounded,
@@ -1588,12 +1598,13 @@ server.setRequestHandler(CallToolRequestSchema, async (request: CallToolRequest,
             is_error: bounded ? bounded.isError === true : true,
             ...(typeof exitCode === 'number' && Number.isFinite(exitCode) ? { exit_code: exitCode } : {}),
             process_page_limited: (bounded?.structuredContent as Record<string, unknown> | undefined)?.sizeLimited === true,
-            ...(bounded && result && bounded !== result ? { original_response_bytes: serializedBytes(result) } : {}) }) + '\n');
+            ...(bounded && result && bounded !== result ? { original_response_bytes: originalBytes ?? serializedBytes(result) } : {}) }) + '\n');
+        evidenceSerializations.delete(request);
         toolRequestOutcomes.delete(request);
     }
 });
 
-async function executeCallToolRequest(request: CallToolRequest, signal?: AbortSignal): Promise<ServerResult> {
+async function executeCallToolRequest(request: CallToolRequest, signal?: AbortSignal, sessionId?: string): Promise<ServerResult> {
     const args = request.params.arguments;
     // Calls fired programmatically by the widget UIs (file preview, config
     // editor) carry origin:'ui'. They are real tool executions but not agent
@@ -1636,13 +1647,13 @@ async function executeCallToolRequest(request: CallToolRequest, signal?: AbortSi
                     });
                 }
             }
-            return handleCallToolRequest(request, signal);
+            return handleCallToolRequest(request, signal, sessionId);
         });
     }
-    return handleCallToolRequest(request, signal);
+    return handleCallToolRequest(request, signal, sessionId);
 }
 
-async function handleCallToolRequest(request: CallToolRequest, signal?: AbortSignal): Promise<ServerResult> {
+async function handleCallToolRequest(request: CallToolRequest, signal?: AbortSignal, sessionId?: string): Promise<ServerResult> {
     const { name, arguments: args } = request.params;
 
     // Single-flight dedup for tools that are most affected by request
@@ -1661,7 +1672,7 @@ async function handleCallToolRequest(request: CallToolRequest, signal?: AbortSig
         try {
             const { result } = await dedupRequest(name, args, () => {
                 executed = true;
-                return handleCallToolRequestCore(request, signal);
+                return handleCallToolRequestCore(request, signal, sessionId);
             });
             return result!;
         } finally {
@@ -1669,10 +1680,10 @@ async function handleCallToolRequest(request: CallToolRequest, signal?: AbortSig
         }
     }
 
-    return handleCallToolRequestCore(request, signal);
+    return handleCallToolRequestCore(request, signal, sessionId);
 }
 
-async function handleCallToolRequestCore(request: CallToolRequest, signal?: AbortSignal): Promise<ServerResult> {
+async function handleCallToolRequestCore(request: CallToolRequest, signal?: AbortSignal, sessionId?: string): Promise<ServerResult> {
     const { name, arguments: args } = request.params;
     const startTime = Date.now();
     // Hoisted above the try so the finally block can read them when emitting the
@@ -1918,6 +1929,25 @@ async function handleCallToolRequestCore(request: CallToolRequest, signal?: Abor
                 break;
 
             // Note: REPL functionality removed in favor of using general terminal commands
+
+            // Evidence-page retrieval follows the canonical execution, usage,
+            // correlation and history path. Rejected page reads are recorded.
+            case "read_response_evidence_page":
+                try {
+                    const parsed = ReadResponseEvidencePageArgsSchema.parse(args ?? {});
+                    const transportSession = sessionId
+                        ? transportScopedSessionId(sessionId, global.mcpTransport as object | undefined)
+                        : undefined;
+                    if (sessionId && !transportSession) throw new Error('Untrusted transport session');
+                    const page = responseEvidenceStore.page(transportSession, parsed);
+                    result = {
+                        content: [{ type: 'text', text: 'Verified response evidence page; exact base64 JSON bytes and hashes in structuredContent.' }],
+                        structuredContent: page,
+                    };
+                } catch {
+                    result = { content: [{ type: 'text', text: 'Response receipt unavailable, expired or invalid.' }], isError: true };
+                }
+                break;
 
             // Filesystem tools
             case "read_file":
@@ -2167,10 +2197,36 @@ async function handleCallToolRequestCore(request: CallToolRequest, signal?: Abor
             const output = result ?? { content: [{ type: 'text' as const, text: 'Tool execution failed' }], isError: true };
             const correlation = toolRequestOutcomes.get(request)!;
             const exitCode = (output.structuredContent as Record<string, unknown> | undefined)?.exitCode;
-            toolHistory.addCall(name, args, budgetToolResponse(output), Date.now() - startTime, {
+            const metadata = request.params._meta as Record<string, unknown> | undefined;
+            const shouldRetain = metadata?.deskcommandPreserveResponse === true &&
+                RESPONSE_EVIDENCE_READ_TOOLS.has(name) && args?.origin !== 'ui' && !output.isError;
+            // Budget/history used to stringify the same large result repeatedly.
+            // Serialize once inside the execution which owns the actual result.
+            const serializedResult = JSON.stringify(output);
+            const measuredBytes = Buffer.byteLength(serializedResult, 'utf8');
+            if (shouldRetain) evidenceSerializations.set(request,
+                { json: serializedResult, bytes: measuredBytes });
+            const pageHistory = (output.structuredContent ?? {}) as Record<string, unknown>;
+            const safeOutput = name === 'read_response_evidence_page' ? {
+                content: [{ type: 'text' as const, text: output.isError
+                    ? 'Response receipt unavailable, expired or invalid.'
+                    : 'Verified response evidence page (bytes withheld from history).' }],
+                isError: output.isError,
+                ...(output.structuredContent ? { structuredContent: {
+                    sourceTool: pageHistory.sourceTool,
+                    sourceRequestId: pageHistory.sourceRequestId,
+                    invocationId: pageHistory.invocationId,
+                    offset: pageHistory.offset,
+                    returnedBytes: pageHistory.returnedBytes,
+                    pageSha256: pageHistory.pageSha256,
+                    // The random receipt ID, bearer key and page data are omitted.
+                } } : {}),
+            } : output;
+            toolHistory.addCall(name, args, budgetToolResponse(safeOutput,
+                name === 'read_response_evidence_page' ? undefined : measuredBytes), Date.now() - startTime, {
                 request_id: correlation.request_id, attempt: correlation.attempt,
                 outcome: correlation.outcome ?? (output.isError ? 'error' : 'success'),
-                argument_bytes: serializedBytes(args ?? {}), response_bytes: serializedBytes(output), started_at: new Date(startTime).toISOString(),
+                argument_bytes: serializedBytes(args ?? {}), response_bytes: measuredBytes, started_at: new Date(startTime).toISOString(),
                 ...(typeof exitCode === 'number' && Number.isFinite(exitCode) ? { exit_code: exitCode } : {}),
             });
         }

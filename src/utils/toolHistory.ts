@@ -16,6 +16,14 @@ function redactNativeUriStrings(value: unknown, depth = 0): unknown {
 }
 
 function redactNativeResourceOutput(output: ServerResult): ServerResult {
+  const evidence = (output.structuredContent as Record<string, unknown> | undefined)?.responseEvidence;
+  if (evidence && typeof evidence === 'object' && 'receiptId' in evidence) {
+    return { ...output, structuredContent: {
+      ...output.structuredContent,
+      responseEvidence: { ...evidence, receiptId: '[redacted]' },
+    } };
+  }
+
   // Determine presence by content, NOT tool name, so tool aliases and future
   // MCP emitters cannot persist the bearer URI in user-visible history.
   const hasTicket = output.content.some(item => item.type === 'resource_link'
@@ -37,6 +45,7 @@ function redactNativeResourceOutput(output: ServerResult): ServerResult {
 export interface ToolCallOutcome {
   request_id: string;
   attempt: 0 | 1;
+  invocation_id?: string;
   outcome?: 'success' | 'error' | 'handler_exception';
   argument_bytes?: number;
   response_bytes?: number;

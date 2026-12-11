@@ -23,8 +23,8 @@ export function boundedText(text: string, maxBytes: number): string {
 }
 
 /** Final safety net after enrichment: never return unbounded duplicate fields or media. */
-export function budgetToolResponse(result: ServerResult): ServerResult {
-  const originalBytes = serializedBytes(result);
+export function budgetToolResponse(result: ServerResult, measuredBytes?: number): ServerResult {
+  const originalBytes = measuredBytes ?? serializedBytes(result);
   if (originalBytes <= MAX_TOOL_RESPONSE_BYTES) return result;
   const notice = `[Response limited to ${MAX_TOOL_RESPONSE_BYTES} bytes; original ${originalBytes} bytes. Data omitted from this response. Use smaller pages/ranges to retrieve it; do not repeat a successful mutation.]`;
   const fields = result.structuredContent as Record<string, unknown> | undefined;
