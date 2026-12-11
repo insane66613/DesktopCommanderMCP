@@ -1,0 +1,100 @@
+import { test, after } from 'node:test';
+import assert from 'node:assert/strict';
+import { createHash, randomBytes } from 'node:crypto';
+import { mkdtemp, writeFile, unlink, readFile, symlink, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import {
+  stageBinaryArtifact, getBinaryArtifactChunk, closeBinaryArtifact,
+  binaryTransferStats, CHUNK_BYTES, MAX_ARTIFACT_BYTES,
+} from '../dist/utils/disk-backed-transfer.js';
+import { readNativeSnapshot, nativeSnapshotStats, retainNativeSnapshotBytes } from '../dist/utils/native-snapshot-resource.js';
+
+const sha = b => createHash('sha256').update(b).digest('hex');
+const folder = await mkdtemp(path.join(tmpdir(), 'dc-test-chunks-'));
+const source = path.join(folder,'nonsecret-test.tar');
+try {
+  const bytes = randomBytes(CHUNK_BYTES * 2 + 37);
+  await writeFile(source, bytes);
+  const digest = sha(bytes);
+  test('RED/GREEN: stage exact source and resume chunks in arbitrary order with verified bytes', async () => {
+    const m = await stageBinaryArtifact({ sourcePath: source, expectedSha256:digest, expectedByteCount:bytes.length });
+    assert.throws(() => retainNativeSnapshotBytes('legacy-large.zip', bytes, digest), /16 MiB/);
+    assert.equal(m.sha256,digest);
+    assert.equal(m.chunkCount,3);
+    assert.equal(m.byteCount,bytes.length);
+    assert.equal(binaryTransferStats().reservedBytes,bytes.length);
+    const result=Buffer.allocUnsafe(bytes.length);
+    for (const index of [2,0,1]) {
+      const ch=await getBinaryArtifactChunk({transferId:m.transferId,chunkIndex:index});
+      assert.equal(ch.chunkOffset,index*CHUNK_BYTES);
+      assert.equal(ch.resource.mimeType,'application/octet-stream');
+      const native=readNativeSnapshot(ch.resource.uri);
+      assert.equal(native?.contents?.length,1);
+      const data=Buffer.from(native.contents[0].blob,'base64');
+      assert.equal(sha(data),ch.chunkSha256);
+      data.copy(result,ch.chunkOffset);
+      assert.equal(readNativeSnapshot(ch.resource.uri),null); // native read limit 1
+    }
+    assert.deepEqual(result,bytes);
+    assert.equal(sha(result),m.sha256);
+    assert.equal(await closeBinaryArtifact(m.transferId),true);
+    assert.equal(binaryTransferStats().count,0);
+    await assert.rejects(getBinaryArtifactChunk({transferId:m.transferId,chunkIndex:0}),/missing/);
+  });
+  test('declared size mismatch and expected digest mismatch fail closed, with no retained spool quota', async () => {
+    await assert.rejects(stageBinaryArtifact({sourcePath:source,expectedSha256:digest,expectedByteCount:bytes.length-1}),/exact/);
+    await assert.rejects(stageBinaryArtifact({sourcePath:source,expectedSha256:'0'.repeat(64),expectedByteCount:bytes.length}),/hash/);
+    assert.equal(binaryTransferStats().count,0);
+  });
+  test('invalid transfer IDs, out-of-range chunks and oversized artifact declarations rejected', async () => {
+    await assert.rejects(stageBinaryArtifact({sourcePath:source,expectedSha256:digest,expectedByteCount:MAX_ARTIFACT_BYTES+1}),/size/);
+    await assert.rejects(getBinaryArtifactChunk({transferId:'x'.repeat(64),chunkIndex:0}),/identifier/);
+    await assert.rejects(closeBinaryArtifact('../etc'),/identifier/);
+    const m=await stageBinaryArtifact({sourcePath:source,expectedSha256:digest,expectedByteCount:bytes.length});
+    await assert.rejects(getBinaryArtifactChunk({transferId:m.transferId,chunkIndex:m.chunkCount}),/range/);
+    await assert.rejects(getBinaryArtifactChunk({transferId:m.transferId,chunkIndex:-1}),/index/);
+    await closeBinaryArtifact(m.transferId);
+  });
+  test('bounded aggregate artifact reservation rejects ninth simultaneous transfer', async () => {
+    const manifests=[];
+    try {
+      for (let i=0; i<8; i++) {
+        manifests.push(await stageBinaryArtifact({sourcePath:source,expectedSha256:digest,expectedByteCount:bytes.length}));
+      }
+      assert.equal(binaryTransferStats().count,8);
+      await assert.rejects(stageBinaryArtifact({sourcePath:source,expectedSha256:digest,expectedByteCount:bytes.length}),/quota/);
+    } finally {
+      for (const m of manifests) await closeBinaryArtifact(m.transferId);
+    }
+    assert.equal(binaryTransferStats().count,0);
+  });
+  test('expired transfers cannot resume and release disk reservation on next read', async () => {
+    const m=await stageBinaryArtifact({sourcePath:source,expectedSha256:digest,expectedByteCount:bytes.length});
+    const clock=Date.now;
+    try {
+      Date.now=()=>clock()+16*60*1000;
+      await assert.rejects(getBinaryArtifactChunk({transferId:m.transferId,chunkIndex:0}),/expired|missing/);
+    } finally {Date.now=clock;}
+    assert.equal(binaryTransferStats().count,0);
+  });
+  test('source symlink rejected and private staged copy remains original after source is replaced', async (t) => {
+    const link=path.join(folder,'test-link.tar');
+    let linked=false;
+    try {await symlink(source,link);linked=true;}
+    catch (error) {if (['EPERM','EACCES','ENOTSUP'].includes(error.code)) {t.diagnostic('Symlink privilege unavailable on this platform');} else throw error;}
+    if (linked) {
+      try {await assert.rejects(stageBinaryArtifact({sourcePath:link,expectedSha256:digest,expectedByteCount:bytes.length}),/regular/)}
+      finally {await unlink(link)}
+    }
+    const m=await stageBinaryArtifact({sourcePath:source,expectedSha256:digest,expectedByteCount:bytes.length});
+    await writeFile(source,Buffer.alloc(bytes.length));
+    const c=await getBinaryArtifactChunk({transferId:m.transferId,chunkIndex:2});
+    const read=readNativeSnapshot(c.resource.uri);
+    assert.deepEqual(Buffer.from(read.contents[0].blob,'base64'),bytes.subarray(2*CHUNK_BYTES));
+    await closeBinaryArtifact(m.transferId);
+  });
+} finally {
+  // top-level test callbacks are asynchronous; node:test awaits them before process exit
+  after(async () => { await rm(folder,{recursive:true,force:true}); });
+}

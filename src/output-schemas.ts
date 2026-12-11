@@ -251,6 +251,23 @@ export const OUTPUT_SCHEMAS: Record<string, JsonSchema> = {
   },
   set_config_value: ACTION_RESULT_SCHEMA,
   create_repo_snapshot: REPO_SNAPSHOT_OUTPUT_SCHEMA,
+  stage_binary_artifact: {
+    type: 'object', required: ['success', 'transferId', 'sha256', 'byteCount', 'chunkBytes', 'chunkCount', 'expiresAt', 'transport'],
+    properties: {success:{type:'boolean'}, transferId:{type:'string'}, sha256:{type:'string'},
+      byteCount:{type:'integer'}, chunkBytes:{type:'integer'}, chunkCount:{type:'integer'},
+      expiresAt:{type:'string'}, transport:{type:'string',const:'mcp_resource_link_chunks'}},
+    additionalProperties: true,
+  },
+  get_binary_artifact_chunk: {
+    type: 'object', required: ['success','transferId','sha256','byteCount','chunkIndex','chunkOffset','chunkByteCount','chunkSha256'],
+    properties:{success:{type:'boolean'},transferId:{type:'string'},sha256:{type:'string'},byteCount:{type:'integer'},
+      chunkIndex:{type:'integer'},chunkOffset:{type:'integer'},chunkByteCount:{type:'integer'},chunkSha256:{type:'string'}},
+    additionalProperties: true,
+  },
+  close_binary_artifact: {
+    type:'object', required:['success','closed'], properties:{success:{type:'boolean'},closed:{type:'boolean'}},
+    additionalProperties:true,
+  },
   inspect_repo_identity: {
     type: 'object',
     required: ['repoPath', 'gitDirectory', 'gitCommonDirectory', 'commit', 'branch',

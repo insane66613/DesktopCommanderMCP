@@ -165,6 +165,20 @@ export const ExportProjectFileArgsSchema = z.object({
   includeContent: z.boolean().optional().default(true),
 });
 
+/** Native MCP resource-link chunks of an exact, pre-hashed local archive. */
+export const StageBinaryArtifactArgsSchema = z.object({
+  path: z.string(),
+  expectedSha256: z.string().regex(/^[a-fA-F0-9]{64}$/),
+  expectedByteCount: z.number().int().min(1).max(512_000_000),
+});
+export const GetBinaryArtifactChunkArgsSchema = z.object({
+  transferId: z.string().regex(/^[a-f0-9]{64}$/),
+  chunkIndex: z.number().int().min(0),
+});
+export const CloseBinaryArtifactArgsSchema = z.object({
+  transferId: z.string().regex(/^[a-f0-9]{64}$/),
+});
+
 export const CreateRepoSnapshotArgsSchema = z.object({
   repoPath: z.string(),
   outputPath: z.string(),
@@ -431,6 +445,9 @@ export const toolArgSchemas: Record<string, z.ZodTypeAny> = {
   receive_file: ReceiveFileArgsSchema,
   export_project_file: ExportProjectFileArgsSchema,
   create_repo_snapshot: CreateRepoSnapshotArgsSchema,
+  stage_binary_artifact: StageBinaryArtifactArgsSchema,
+  get_binary_artifact_chunk: GetBinaryArtifactChunkArgsSchema,
+  close_binary_artifact: CloseBinaryArtifactArgsSchema,
   inspect_repo_identity: InspectRepoIdentityArgsSchema,
   stage_repo_patch: StageRepoPatchArgsSchema,
   inspect_source_batch: InspectSourceBatchArgsSchema,

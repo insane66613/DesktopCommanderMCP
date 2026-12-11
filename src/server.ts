@@ -43,6 +43,9 @@ import {
     ReceiveFileArgsSchema,
     ExportProjectFileArgsSchema,
     CreateRepoSnapshotArgsSchema,
+    StageBinaryArtifactArgsSchema,
+    GetBinaryArtifactChunkArgsSchema,
+    CloseBinaryArtifactArgsSchema,
     InspectRepoIdentityArgsSchema,
     StageRepoPatchArgsSchema,
     InspectSourceBatchArgsSchema,
@@ -673,6 +676,48 @@ server.setRequestHandler(ListToolsRequestSchema, async () => {
                     readOnlyHint: true,
                     destructiveHint: false,
                     openWorldHint: false,
+                },
+            },
+            {
+                name: "stage_binary_artifact",
+                description: `Stage an exact, SHA-256-verified local ZIP/TAR/WHEEL archive in a temporary,
+                        private disk-backed spool. For resumable transfers larger than the
+                        existing 16 MiB native snapshot limit. Requires the source path,
+                        exact expected SHA-256 and byte count, and existing path/sensitive-file
+                        authorization. The transfer ID is a short-lived bearer capability.
+                        No direct HTTPS endpoint, no Base64 in tools/call, no Portal restart.
+                        Follow with get_binary_artifact_chunk and close_binary_artifact.
+                        The MCP resources/read wire format and per-chunk limits are retained.
+                        ${PATH_GUIDANCE}`,
+                inputSchema: zodToJsonSchema(StageBinaryArtifactArgsSchema),
+                annotations: {
+                    title: "Stage Verified Binary Artifact", readOnlyHint: false,
+                    destructiveHint: false, openWorldHint: false,
+                },
+            },
+            {
+                name: "get_binary_artifact_chunk",
+                description: `Retrieve one verified part by zero-based chunkIndex. Returns an
+                        MCP resource_link pinned to the exact staged artifact bytes. Assemble
+                        saved native resource parts by chunk index and independently check
+                        each SHA-256 and the complete expected SHA-256. Missing/expired
+                        chunks may be re-requested within the staged transfer TTL.
+                        Existing MCP resource quotas/rate limits remain enforced.`,
+                inputSchema: zodToJsonSchema(GetBinaryArtifactChunkArgsSchema),
+                annotations: {
+                    title: "Read Verified Binary Chunk", readOnlyHint: false,
+                    destructiveHint: false, openWorldHint: false,
+                },
+            },
+            {
+                name: "close_binary_artifact",
+                description: `Explicitly release one staged binary artifact, preserving
+                        existing immutable native resource links already issued.
+                        Requires its opaque transfer ID; never guesses filesystem paths.`,
+                inputSchema: zodToJsonSchema(CloseBinaryArtifactArgsSchema),
+                annotations: {
+                    title: "Close Binary Artifact Transfer", readOnlyHint: false,
+                    destructiveHint: false, openWorldHint: false,
                 },
             },
             {
@@ -2084,6 +2129,18 @@ async function handleCallToolRequestCore(request: CallToolRequest, signal?: Abor
 
             case "create_repo_snapshot":
                 result = await handlers.handleCreateRepoSnapshot(args);
+                break;
+
+            case "stage_binary_artifact":
+                result = await handlers.handleStageBinaryArtifact(args);
+                break;
+
+            case "get_binary_artifact_chunk":
+                result = await handlers.handleGetBinaryArtifactChunk(args);
+                break;
+
+            case "close_binary_artifact":
+                result = await handlers.handleCloseBinaryArtifact(args);
                 break;
 
             case "inspect_repo_identity":
