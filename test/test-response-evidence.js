@@ -69,7 +69,22 @@ assert.throws(()=>store.page(undefined,{receiptId:stateless.receiptId}),
 assert.throws(()=>store.page(undefined,{receiptId:stateless.receiptId,
   evidenceKey:proofB}),/invalid|expired/i);
 assert.equal(store.put(undefined,'read_multiple_files',result,'short'),null);
+assert.throws(()=>store.page('session-A',{receiptId:stateless.receiptId,
+  evidenceKey:proofA}),/invalid|expired/i);
 store.discard(stateless.receiptId);
+assert.deepEqual(store.metrics(),{entries:0,bytes:0});
+// A caller-supplied proof must never downgrade an available transport session.
+const stateful=store.put('session-A','read_file',result,proofA);
+assert.equal(stateful.sameSessionRequired,true);
+assert.equal(stateful.evidenceKeyRequired,false);
+assert.equal(store.page('session-A',{receiptId:stateful.receiptId}).sha256,stateful.sha256);
+assert.equal(store.page('session-A',{receiptId:stateful.receiptId,
+  evidenceKey:proofB}).sha256,stateful.sha256);
+assert.throws(()=>store.page('session-B',{receiptId:stateful.receiptId,
+  evidenceKey:proofA}),/invalid|expired/i);
+assert.throws(()=>store.page(undefined,{receiptId:stateful.receiptId,
+  evidenceKey:proofA}),/invalid|expired/i);
+store.discard(stateful.receiptId);
 assert.deepEqual(store.metrics(),{entries:0,bytes:0});
 assert.equal(store.put('client-A','read_file',{content:[{type:'text',
   text:'a'.repeat(RESPONSE_EVIDENCE_MAX_BYTES+1)}]}),null,'reject oversized');

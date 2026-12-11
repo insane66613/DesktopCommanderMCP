@@ -5,8 +5,9 @@ The default 32-KiB MCP response budget and older text callers are unchanged.
 For supported **read-only** tools, a native client may opt in on its
 `tools/call` request by setting `params._meta.deskcommandPreserveResponse=true`.
 Only if the output exceeds 32 KiB, succeeds, has a trusted transport
-transport `sessionId` **or** an explicit 256-bit `deskcommandEvidenceKey` supplied in
-`params._meta`, and serializes to at most 2 MiB does the server keep the
+`sessionId` **or**, on stateless transports only, an explicit 256-bit
+`deskcommandEvidenceKey` supplied in `params._meta`, and serializes to at most
+2 MiB does the server keep the
 **complete original JSON response bytes in RAM** for five minutes.
 
 The bounded fallback response then contains `structuredContent.responseEvidence`
@@ -18,7 +19,10 @@ a historical mutation. Where the MCP transport provides no stable session ID,
 clients must generate a separate cryptographically random 32-byte base64url
 `deskcommandEvidenceKey` and supply it with the original opt-in request.
 Only its hash is retained, and the same proof must be passed to the page tool.
-This is a **transferable bearer proof, not authenticated agent identity**.
+When a stable transport session is available, it always takes precedence and a
+supplied bearer key cannot downgrade the session binding. Stateless receipts
+remain inaccessible through stateful sessions, even with the key. The key is a
+**transferable bearer proof, not authenticated agent identity**.
 Do not send the receipt or proof to logs or other clients. Pages must use
 the same service process/ingress.
 

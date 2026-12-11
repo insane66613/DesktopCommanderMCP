@@ -44,11 +44,12 @@ export class ResponseEvidenceStore {
     }
   }
   private binding(sessionId: string | undefined, evidenceKey?: string): string | null {
-    if (evidenceKey !== undefined) {
-      if (!TICKET.test(evidenceKey)) return null;
-      return 'key:' + digest(Buffer.from(evidenceKey, 'ascii'));
-    }
-    return sessionId && sessionId.length <= 256 ? 'session:' + sessionId : null;
+    // A trusted transport session takes precedence over caller-controlled metadata.
+    // A proof key is supported only for genuinely stateless transports.
+    if (sessionId && sessionId.length <= 256) return 'session:' + sessionId;
+    if (sessionId) return null;
+    if (evidenceKey === undefined || !TICKET.test(evidenceKey)) return null;
+    return 'key:' + digest(Buffer.from(evidenceKey, 'ascii'));
   }
   put(sessionId: string | undefined, sourceTool: string, result: ServerResult,
     evidenceKey?: string) {
@@ -67,8 +68,9 @@ export class ResponseEvidenceStore {
     this.occupied += raw.length;
     return { receiptId, sourceTool, sha256, totalBytes: raw.length,
       expiresAt: new Date(expiresAt).toISOString(), maxPageBytes: RESPONSE_EVIDENCE_PAGE_BYTES,
-      storage: 'process_memory' as const, sameSessionRequired: evidenceKey === undefined,
-      evidenceKeyRequired: evidenceKey !== undefined };
+      storage: 'process_memory' as const,
+      sameSessionRequired: binding.startsWith('session:'),
+      evidenceKeyRequired: binding.startsWith('key:') };
   }
   page(sessionId: string | undefined, input: EvidencePageRequest) {
     this.sweep();
