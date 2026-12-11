@@ -1513,7 +1513,7 @@ server.setRequestHandler(ListToolsRequestSchema, async () => {
 
 import * as handlers from './handlers/index.js';
 import { ServerResult } from './types.js';
-import { budgetToolResponse, serializedBytes, MAX_TOOL_RESPONSE_BYTES } from './utils/response-budget.js';
+import { budgetToolResponse, boundedSerializeJson, serializedBytes, MAX_TOOL_RESPONSE_BYTES } from './utils/response-budget.js';
 import { responseEvidenceStore, transportScopedSessionId, composeEvidenceClose, RESPONSE_EVIDENCE_MAX_BYTES } from './utils/response-evidence.js';
 import { randomBytes } from 'node:crypto';
 
@@ -1528,13 +1528,13 @@ composeEvidenceClose(server, responseEvidenceStore);
 const toolRequestOutcomes = new WeakMap<CallToolRequest, ToolCallOutcome & { execution_deduplicated: boolean }>();
 // Native execution's one exact JSON string is reused for opt-in admission.
 // Weak request identity prevents cross-call/global serialization contamination.
-const evidenceSerializations = new WeakMap<CallToolRequest, { json: string; bytes: number }>();
+const evidenceSerializations = new WeakMap<CallToolRequest, { json?: string; bytes: number; exceeded: boolean }>();
 // A coalesced request receives the leader's result object, but not its request
 // identity. Keep the *producing execution* lineage separate from the follower's
 // receive/journal identity, and reuse its bounded serialized bytes if present.
 const evidenceProducerByResult = new WeakMap<ServerResult, {
     invocationId: string; sourceRequestId: string;
-    serialized?: { json: string; bytes: number };
+    serialized?: { json?: string; bytes: number; exceeded: boolean };
 }>();
 function nonThrowingJsonBytes(value: unknown): number | null {
     try { return serializedBytes(value); } catch { return null; }
@@ -1555,11 +1555,12 @@ server.setRequestHandler(CallToolRequestSchema, async (request: CallToolRequest,
     let result: ServerResult | undefined;
     let bounded: ServerResult | undefined;
     let originalBytes: number | undefined;
+    let serializationFailed = false;
     try {
         result = await executeCallToolRequest(request, extra?.signal, extra?.sessionId);
-        // A full JSON serialization is needed for a lossless opted-in response.
-        // Reuse it for admission and evidence retention; never allocate a raw
-        // Buffer for an oversized, rejected response.
+        // Opted-in evidence is serialized only through a bounded native-JSON
+        // encoder. Retain exact bytes below the ceiling, and cache overflow
+        // as a sentinel so neither followers nor history repeat traversal.
         const meta = request.params._meta as Record<string, unknown> | undefined;
         const preserve = meta?.deskcommandPreserveResponse === true &&
             RESPONSE_EVIDENCE_READ_TOOLS.has(request.params.name) &&
@@ -1568,23 +1569,47 @@ server.setRequestHandler(CallToolRequestSchema, async (request: CallToolRequest,
         const cached = preserve ? evidenceSerializations.get(request) ?? producer?.serialized : undefined;
         let originalJson: string | undefined;
         try {
-            originalJson = preserve ? cached?.json ?? JSON.stringify(result) : undefined;
-            originalBytes = originalJson === undefined ? undefined : cached?.bytes ?? Buffer.byteLength(originalJson, 'utf8');
+            if (preserve) {
+                const encoded = cached ?? boundedSerializeJson(result, RESPONSE_EVIDENCE_MAX_BYTES);
+                if (!cached && producer && !producer.serialized) {
+                    producer.serialized = { json: encoded.json, bytes: encoded.bytes, exceeded: encoded.exceeded };
+                }
+                if (encoded.exceeded) {
+                    originalJson = undefined;
+                    originalBytes = encoded.bytes;
+                } else if (encoded.json === undefined) {
+                    serializationFailed = true;
+                    originalJson = undefined;
+                    originalBytes = undefined;
+                } else {
+                    originalJson = encoded.json;
+                    originalBytes = encoded.bytes;
+                }
+            }
         } catch {
             // A malformed handler result must not throw *after* a mutation has
             // completed. The evidence feature remains opt-in and fails closed.
+            serializationFailed = true;
             originalJson = undefined;
             originalBytes = undefined;
         }
-        try {
-            bounded = budgetToolResponse(result, originalBytes);
-        } catch {
-            // A completed call is NOT rerunnable just because its response
-            // cannot be encoded. Never turn it into a retry-looking failure.
+        if (serializationFailed) {
             bounded = { content: [{ type: 'text', text: result.isError
                 ? 'Tool failed and result serialization failed; inspect request status before any retry.'
                 : 'Tool execution completed but result serialization failed; do not replay the call. Inspect request status.' }],
                 ...(result.isError === true ? { isError: true } : {}) };
+        } else {
+            try {
+                bounded = budgetToolResponse(result, originalBytes);
+            } catch {
+                serializationFailed = true;
+                // A completed call is NOT rerunnable just because its response
+                // cannot be encoded. Never turn it into a retry-looking failure.
+                bounded = { content: [{ type: 'text', text: result.isError
+                    ? 'Tool failed and result serialization failed; inspect request status before any retry.'
+                    : 'Tool execution completed but result serialization failed; do not replay the call. Inspect request status.' }],
+                    ...(result.isError === true ? { isError: true } : {}) };
+            }
         }
         if (preserve && originalBytes !== undefined &&
             originalBytes > MAX_TOOL_RESPONSE_BYTES &&
@@ -1649,7 +1674,7 @@ server.setRequestHandler(CallToolRequestSchema, async (request: CallToolRequest,
             const execution = toolRequestOutcomes.get(request)!;
             const structured = bounded?.structuredContent as Record<string, unknown> | undefined;
             const exitCode = structured?.exitCode;
-            const priorBytes = bounded && result && bounded !== result
+            const priorBytes = !serializationFailed && bounded && result && bounded !== result
                 ? originalBytes ?? nonThrowingJsonBytes(result) : null;
             process.stderr.write(JSON.stringify({ event: 'tool_response_size', record_type: 'request_completion',
                 timestamp: new Date().toISOString(), received_at: receivedAt, ...execution,
@@ -1661,7 +1686,9 @@ server.setRequestHandler(CallToolRequestSchema, async (request: CallToolRequest,
                 is_error: bounded ? bounded.isError === true : true,
                 ...(typeof exitCode === 'number' && Number.isFinite(exitCode) ? { exit_code: exitCode } : {}),
                 process_page_limited: structured?.sizeLimited === true,
-                ...(priorBytes === null ? {} : { original_response_bytes: priorBytes }) }) + '\n');
+                ...(priorBytes === null ? {} : priorBytes > RESPONSE_EVIDENCE_MAX_BYTES
+                    ? { original_response_bytes_at_least: RESPONSE_EVIDENCE_MAX_BYTES + 1 }
+                    : { original_response_bytes: priorBytes }) }) + '\n');
         } catch {
             // Emit only a non-sensitive fixed marker. Never throw from a
             // post-execution logging path or invite replay of a completed call.
@@ -2290,11 +2317,12 @@ async function handleCallToolRequestCore(request: CallToolRequest, signal?: Abor
             try {
                 let measuredBytes: number | undefined;
                 if (shouldRetain) {
-                    const serializedResult = JSON.stringify(output);
-                    if (typeof serializedResult === 'string') {
-                        measuredBytes = Buffer.byteLength(serializedResult, 'utf8');
-                        evidenceSerializations.set(request, { json: serializedResult, bytes: measuredBytes });
-                    }
+                    const boundedResult = boundedSerializeJson(output, RESPONSE_EVIDENCE_MAX_BYTES);
+                    measuredBytes = (boundedResult.exceeded || boundedResult.json !== undefined)
+                        ? boundedResult.bytes : undefined;
+                    evidenceSerializations.set(request, {
+                        json: boundedResult.json, bytes: boundedResult.bytes, exceeded: boundedResult.exceeded,
+                    });
                 }
                 const pageHistory = (output.structuredContent ?? {}) as Record<string, unknown>;
                 const safeOutput = name === 'read_response_evidence_page' ? {
@@ -2320,7 +2348,9 @@ async function handleCallToolRequestCore(request: CallToolRequest, signal?: Abor
                     request_id: correlation.request_id, attempt: correlation.attempt,
                     outcome: correlation.outcome ?? (output.isError ? 'error' : 'success'),
                     argument_bytes: nonThrowingJsonBytes(args ?? {}) ?? undefined,
-                    response_bytes: measuredBytes, started_at: new Date(startTime).toISOString(),
+                    response_bytes: measuredBytes !== undefined && measuredBytes <= RESPONSE_EVIDENCE_MAX_BYTES
+                        ? measuredBytes : undefined,
+                    started_at: new Date(startTime).toISOString(),
                     ...(typeof exitCode === 'number' && Number.isFinite(exitCode) ? { exit_code: exitCode } : {}),
                 });
             } catch {

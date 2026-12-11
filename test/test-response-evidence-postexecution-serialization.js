@@ -42,7 +42,43 @@ if (!isTestHome()) {
     assert.notEqual(mutation.isError,true,'successful mutation must not request replay');
     assert.match(mutation.content[0].text,/serialization failed|do not replay/i);
     assert.equal(mutationExecutions,1,'mutation executes exactly once');
-    console.log('PASS completed read and one mutation survive toJSON exception in accounting');
+
+    // Opted-in preserve:true read on an eligible tool (get_usage_stats) whose result fails
+    // serialization (throwing toJSON, circular ref, throwing getter) must report serialization
+    // failure without misreporting a 2 MiB overflow or creating an evidence receipt.
+    const isOriginalResult = (obj) => {
+      const c = obj?.content;
+      const t = Array.isArray(c) && typeof c[0]?.text === 'string' ? c[0].text : '';
+      return Boolean(t) && obj?.structuredContent !== undefined && !obj?.structuredContent?.responseTruncated &&
+        !/serialization failed|Response limited|do not replay/i.test(t);
+    };
+    for (const [label, makeImpl] of [
+      ['throwing-toJSON', () => () => { throw new Error('preserve-toJSON-fail'); }],
+      ['circular-ref', () => () => { const cyc = {}; cyc.self = cyc; return cyc; }],
+      ['throwing-getter', () => () => {
+        const obj = {};
+        Object.defineProperty(obj, 'bad', { enumerable: true, get() { throw new Error('preserve-getter-fail'); } });
+        return obj;
+      }],
+    ]) {
+      usageTracker.trackSuccess = async () => {
+        Object.defineProperty(Object.prototype, 'toJSON', {
+          configurable: true,
+          get() { return isOriginalResult(this) ? makeImpl() : undefined; }
+        });
+      };
+      const preservedFault = await handler({
+        method: 'tools/call',
+        params: { name: 'get_usage_stats', arguments: {}, _meta: { deskcommandPreserveResponse: true } }
+      }, {});
+      delete Object.prototype.toJSON;
+      assert.notEqual(preservedFault.isError, true, `${label}: completed read must not become failure`);
+      assert.match(preservedFault.content[0].text, /serialization failed|do not replay/i, `${label}: expected serialization notice`);
+      assert.doesNotMatch(preservedFault.content[0].text, /exceeds 2097152 bytes/, `${label}: must not misclassify as 2MiB overflow`);
+      assert.equal(preservedFault.structuredContent?.responseEvidence, undefined, `${label}: must not issue receipt`);
+    }
+
+    console.log('PASS completed read, one mutation, and preserve:true faults survive serialization exceptions without overflow misclassification');
   } finally {
     if(priorJSON) Object.defineProperty(Object.prototype,'toJSON',priorJSON);
     else delete Object.prototype.toJSON;

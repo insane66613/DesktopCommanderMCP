@@ -70,6 +70,16 @@ expired buffers in an idle process, without keeping the process alive. Event-loo
 stalls can delay physical zeroization beyond the nominal TTL; the monotonic deadline
 still prevents a late page read. No durable scheduler or disk copy is introduced. Oversized, failed, unbound (no session or valid key) or ineligible responses
 keep the old bounded fallback without implying that raw bytes survived.
+The opted-in encoder tracks exact JSON-escaped UTF-8 and structural punctuation
+bytes during native JSON serialization and aborts before materializing payloads
+exceeding 2 MiB; admitted JSON bytes are unchanged.
+Oversized payload notices and completion accounting identify a lower bound,
+not a fabricated exact original byte count. No full JSON string is created for
+an overflowed evidence request.
+Non-serializable results (throwing getters or `toJSON`, circular references,
+unsupported non-JSON objects, or `undefined` root serialization) fail closed
+without being misclassified as 2 MiB overflows and without turning completed
+executions into replayable failures.
 No result can be looked up by a filename, tool name or user-supplied label.
 The server returns no repeat-execution instruction for successful writes.
 

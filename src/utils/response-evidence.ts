@@ -1,6 +1,7 @@
 import { createHash, randomBytes } from 'node:crypto';
 import { performance } from 'node:perf_hooks';
 import type { ServerResult } from '../types.js';
+import { boundedSerializeJson } from './response-budget.js';
 
 /** Session-local opt-in, RAM-only lossless overflow cache. No disk, indexing or mutation replay. */
 export const RESPONSE_EVIDENCE_MAX_BYTES = 2 * 1024 * 1024;
@@ -60,7 +61,7 @@ export class ResponseEvidenceStore {
       this.expiryTimer = null;
       this.sweep();
     }, delay);
-    this.expiryTimer.unref();
+    this.expiryTimer?.unref?.();
   }
   private sweep() {
     const now = this.elapsedClock();
@@ -115,11 +116,19 @@ export class ResponseEvidenceStore {
     const binding = this.binding(sessionId, evidenceKey);
     if (!binding || !sourceTool || result.isError === true) return null;
     let serialized: string;
-    try { serialized = serializedJson ?? JSON.stringify(result); }
-    catch { return null; }
-    if (typeof serialized !== 'string') return null;
-    const length = Buffer.byteLength(serialized, 'utf8');
-    // Do not allocate a full Buffer for a rejected 2+ MiB result.
+    let length: number;
+    try {
+      if (serializedJson !== undefined) {
+        serialized = serializedJson;
+        length = Buffer.byteLength(serialized, 'utf8');
+      } else {
+        const bounded = boundedSerializeJson(result, RESPONSE_EVIDENCE_MAX_BYTES);
+        if (bounded.exceeded || bounded.json === undefined) return null;
+        serialized = bounded.json;
+        length = bounded.bytes;
+      }
+    } catch { return null; }
+    // No rejected result is fully serialized by this store.
     if (length <= 0 || length > RESPONSE_EVIDENCE_MAX_BYTES) return null;
     this.sweep();
     if (!this.evictToFit(length, binding)) return null;
