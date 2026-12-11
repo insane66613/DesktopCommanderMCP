@@ -15,7 +15,10 @@ path and 1-based inclusive line coordinates. `selectedSha256` hashes the
 returned bytes, and `blobSha256` hashes the original Git blob. Use
 `sourceEncoding: exact_utf8` to preserve original line endings and byte
 offsets. These identifiers are stable **Git re-read coordinates**, not local
-storage handles or claims about what an AI model retained.
+storage handles or claims about what an AI model retained. The existing
+Git blob cache may retain source bytes in process memory (at most 8 MiB and
+64 entries, with size/count eviction and process-exit clearing). This is
+not a durable output store, a request-only cache, or agent-private storage.
 
 To confirm unchanged content, the caller may send
 `knownSelectedSha256` for a previously verified selection. Only a matching
@@ -34,8 +37,12 @@ ordered request array**, the same exact commit and encoding, with
 `expectedBatchFingerprint=batchFingerprint`. Every page independently
 checks source authorization and current HEAD.
 
-The fingerprint is an integrity/same-input guard, **not** an authentication
-secret. It prevents accidental continuation on different source selections.
+The fingerprint is a **stateless parameter checksum**, not a secret or
+anti-replay token. It binds commit, ordered requests, encoding, response mode,
+dedupe setting, pagination choice and both byte/token budgets, and is portable
+between equivalent Git clones. An offset is deliberately not bound: authorized
+clients may intentionally reread or skip ahead to another request index. A
+positive requestOffset requires the matching checksum; changed settings fail.
 A single slice larger than the chosen budget still errors and must be
 requested in smaller ranges; the server never silently truncates source.
 Legacy calls without pagination still return the original budget errors.

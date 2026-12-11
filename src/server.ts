@@ -719,7 +719,7 @@ server.setRequestHandler(ListToolsRequestSchema, async () => {
             },
             {
                 name: "inspect_source_batch",
-                description: "Bounded exact-commit Git slices with SHA-256 evidence. Prefer responseMode=compact for structured clients (no duplicate text); manifest returns hashes without code. Use paginateRequests=true to return bounded slices with nextRequestOffset and batchFingerprint; resume with the original requests. Legacy full text remains default for older clients. Supports exact_utf8, knownSelectedSha256 omission and opt-in dedupeBatchContent for duplicate bytes within the same response. Does not mutate source or persist raw code outside Git.",
+                description: "Bounded exact-commit Git slices with SHA-256 evidence. Prefer responseMode=compact for structured clients (no duplicate text); manifest returns hashes without code. Use paginateRequests=true to return bounded slices with nextRequestOffset and batchFingerprint; resume with the original requests. Legacy full text remains default for older clients. Supports exact_utf8, knownSelectedSha256 omission and opt-in dedupeBatchContent for duplicate bytes within the same response. No durable output store is added; source blobs can remain in a bounded 8 MiB/64-entry process-memory Git cache. No source mutations.",
                 inputSchema: zodToJsonSchema(InspectSourceBatchArgsSchema),
                 annotations: { title: "Inspect Bounded Git Source Batch", readOnlyHint: true,
                     destructiveHint: false, openWorldHint: false },

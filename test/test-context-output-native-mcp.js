@@ -44,6 +44,13 @@ try{
   const duplicate=await call({responseMode:'compact',dedupeBatchContent:true,
     requests:[args.requests[0],args.requests[0]]});
   assert.equal(duplicate.structuredContent.files[1].omissionReason,'batch_duplicate');
+  const textOnlyDuplicate=await call({responseMode:'full',dedupeBatchContent:true,
+    requests:[args.requests[0],args.requests[0]]});
+  assert.match(textOnlyDuplicate.content[0].text,/identical bytes delivered earlier in this page/);
+  assert.doesNotMatch(textOnlyDuplicate.content[0].text,/caller-confirmed/);
+  const textOnlyKnown=await call({responseMode:'full',requests:[{
+    ...args.requests[0],knownSelectedSha256:digest}]});
+  assert.match(textOnlyKnown.content[0].text,/caller-confirmed matching SHA-256/);
   const pageRequests=[{path:args.requests[0].path,startLine:1,endLine:5},
     {path:args.requests[0].path,startLine:6,endLine:10},
     {path:args.requests[0].path,startLine:11,endLine:15}];

@@ -29,7 +29,8 @@ try {
   const all=[...input.files]; let cursor=input.nextRequestOffset;
   while(cursor!==null){
     const page=await inspectSourceBatch({...base,paginateRequests:true,
-      requestOffset:cursor,expectedBatchFingerprint:input.batchFingerprint});
+      responseMode:'compact',requestOffset:cursor,
+      expectedBatchFingerprint:input.batchFingerprint});
     assert.equal(page.batchFingerprint,input.batchFingerprint);
     assert.equal(page.requestOffset,cursor);
     all.push(...page.files);cursor=page.nextRequestOffset;

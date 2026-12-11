@@ -457,7 +457,11 @@ export async function handleInspectSourceBatch(args: unknown): Promise<ServerRes
             content: [{ type: 'text', text: (parsed.responseMode === 'compact' || parsed.responseMode === 'manifest')
                 ? 'Verified ' + result.files.length + ' source slices; hashes, omission flags and any delivered source are in structuredContent.'
                 : 'Verified source slices: ' + result.files.map(file => '[' + file.path + ':' + file.startLine +
-                    '-' + file.endLine + ']\n' + (file.contentOmitted ? '[caller-confirmed hash; unchanged]' : file.content)).join('\n') }],
+                    '-' + file.endLine + ']\n' + (file.contentOmitted
+                        ? file.omissionReason === 'known_hash' ? '[caller-confirmed matching SHA-256]'
+                            : file.omissionReason === 'batch_duplicate' ? '[identical bytes delivered earlier in this page]'
+                            : '[source intentionally omitted by manifest mode]'
+                        : file.content)).join('\n') }],
             structuredContent: { ...result },
         };
         if (serializedBytes(response) > MAX_TOOL_RESPONSE_BYTES) {

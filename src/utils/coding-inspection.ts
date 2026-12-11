@@ -116,11 +116,14 @@ export async function inspectSourceBatch(
   }
   // One literal, NUL-delimited tree lookup and one length-framed blob read.
   const requests = input.requests;
-  // Deterministic continuation identity: Git source, ordered requests and encoding.
-  // Not a security token. Every page is independently authorized and HEAD-verified.
+  // Stateless, portable SAME-PARAMETER checksum, not an authenticated cursor.
+  // requestOffset is deliberately excluded: callers may re-read or skip pages.
+  // Every page independently checks authorization and the exact Git HEAD.
   const batchFingerprint = sha256(Buffer.from(JSON.stringify({
-    commonGitDirectory: identity.gitCommonDirectory, commit: identity.commit,
-    requests, sourceEncoding: input.sourceEncoding ?? 'normalized',
+    commit: identity.commit, requests, sourceEncoding: input.sourceEncoding ?? 'normalized',
+    responseMode: input.responseMode ?? 'full',
+    dedupeBatchContent: input.dedupeBatchContent === true,
+    paginateRequests: pagination, maxTotalBytes, maxEstimatedTokens,
   }), 'utf8'));
   if (requestOffset > 0 && input.expectedBatchFingerprint?.toLowerCase() !== batchFingerprint)
     throw new Error('Pagination fingerprint mismatch; repeat the original request list');
@@ -197,8 +200,9 @@ export async function inspectSourceBatch(
     contentEncoding?: 'exact_utf8'; byteStart?: number; byteEndExclusive?: number; sourceSymbol?: string;
     omissionReason?: 'manifest_only' | 'known_hash' | 'batch_duplicate';
   }> = [];
-  // Offsets are computed from original Git bytes, never from a normalized
-  // string. Cache only within the request; no caller output is persisted.
+  // Byte offsets and decoded source lines are request-local. Raw Git blobs may
+  // remain in the process-local immutableBlobCache (max 8 MiB / 64 entries),
+  // evicted by size/count or process exit. No new durable file store is written.
   const byteOffsets = new Map<string, number[]>();
   const lexicalLineCache = new Map<string, string[]>();
   let totalBytes = 0;
