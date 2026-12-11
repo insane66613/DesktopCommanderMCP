@@ -214,6 +214,14 @@ export const ContextIndexArgsSchema = z.object({
   maxResults: z.number().int().min(1).max(10).optional(),
 });
 
+export const ReadResponseEvidencePageArgsSchema = z.object({
+  receiptId: z.string().regex(/^[A-Za-z0-9_-]{43}$/),
+  offset: z.number().int().nonnegative().optional(),
+  maxBytes: z.number().int().min(256).max(6144).optional(),
+  expectedSha256: z.string().regex(/^[a-fA-F0-9]{64}$/).optional(),
+  evidenceKey: z.string().regex(/^[A-Za-z0-9_-]{43}$/).optional(),
+});
+
 export const SummarizeTestLogArgsSchema = z.object({
   path: z.string(),
   exitCode: z.number().int().optional(),
@@ -426,6 +434,7 @@ export const toolArgSchemas: Record<string, z.ZodTypeAny> = {
   inspect_repo_identity: InspectRepoIdentityArgsSchema,
   stage_repo_patch: StageRepoPatchArgsSchema,
   inspect_source_batch: InspectSourceBatchArgsSchema,
+  read_response_evidence_page: ReadResponseEvidencePageArgsSchema,
   query_context_index: ContextIndexArgsSchema,
   summarize_test_log: SummarizeTestLogArgsSchema,
   write_pdf: WritePdfArgsSchema,

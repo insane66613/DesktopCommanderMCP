@@ -42,7 +42,7 @@ try {
   });
   await client.connect(transport);
   const listed = await client.listTools();
-  assert.equal(listed.tools.length, 36, 'MCP release inventory must include context query and existing tools');
+  assert.equal(listed.tools.length, 37, 'MCP release inventory must include session-local evidence paging and existing tools');
   assert.ok(listed.tools.some(t => t.name === 'query_context_index'),
     'Native MCP context query tool must be discoverable');
   for (const name of ['inspect_repo_identity', 'stage_repo_patch', 'inspect_source_batch',

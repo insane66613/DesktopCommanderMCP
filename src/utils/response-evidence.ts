@@ -1,0 +1,107 @@
+import { createHash, randomBytes } from 'node:crypto';
+import type { ServerResult } from '../types.js';
+
+/** Session-local opt-in, RAM-only lossless overflow cache. No disk, timers, indexing or mutation replay. */
+export const RESPONSE_EVIDENCE_MAX_BYTES = 2 * 1024 * 1024;
+export const RESPONSE_EVIDENCE_TOTAL_BYTES = 8 * 1024 * 1024;
+export const RESPONSE_EVIDENCE_MAX_ENTRIES = 16;
+export const RESPONSE_EVIDENCE_TTL_MS = 5 * 60 * 1000;
+export const RESPONSE_EVIDENCE_PAGE_BYTES = 6144;
+const digest = (data: Buffer) => createHash('sha256').update(data).digest('hex');
+const TICKET = /^[a-zA-Z0-9_-]{43}$/;
+
+export type EvidencePageRequest = {
+  receiptId: string; offset?: number; maxBytes?: number;
+  expectedSha256?: string; evidenceKey?: string;
+};
+type Entry = {
+  bytes: Buffer; binding: string; sourceTool: string;
+  sha256: string; expiresAt: number;
+};
+export class ResponseEvidenceStore {
+  private entries = new Map<string, Entry>();
+  private occupied = 0;
+  constructor(private readonly clock: () => number = Date.now) {}
+  private sweep() {
+    const now = this.clock();
+    for (const [id, value] of this.entries) {
+      if (value.expiresAt <= now) this.remove(id);
+    }
+  }
+  private remove(id: string) {
+    const entry = this.entries.get(id);
+    if (!entry) return;
+    this.occupied -= entry.bytes.length;
+    entry.bytes.fill(0);
+    this.entries.delete(id);
+  }
+  private evictToFit(size: number) {
+    while (this.entries.size >= RESPONSE_EVIDENCE_MAX_ENTRIES ||
+      this.occupied + size > RESPONSE_EVIDENCE_TOTAL_BYTES) {
+      const oldest = this.entries.keys().next().value;
+      if (oldest === undefined) break;
+      this.remove(oldest);
+    }
+  }
+  private binding(sessionId: string | undefined, evidenceKey?: string): string | null {
+    if (evidenceKey !== undefined) {
+      if (!TICKET.test(evidenceKey)) return null;
+      return 'key:' + digest(Buffer.from(evidenceKey, 'ascii'));
+    }
+    return sessionId && sessionId.length <= 256 ? 'session:' + sessionId : null;
+  }
+  put(sessionId: string | undefined, sourceTool: string, result: ServerResult,
+    evidenceKey?: string) {
+    const binding = this.binding(sessionId, evidenceKey);
+    if (!binding || !sourceTool || result.isError === true) return null;
+    let raw: Buffer;
+    try { raw = Buffer.from(JSON.stringify(result), 'utf8'); }
+    catch { return null; }
+    if (raw.length <= 0 || raw.length > RESPONSE_EVIDENCE_MAX_BYTES) return null;
+    this.sweep();
+    this.evictToFit(raw.length);
+    const receiptId = randomBytes(32).toString('base64url');
+    const sha256 = digest(raw);
+    const expiresAt = this.clock() + RESPONSE_EVIDENCE_TTL_MS;
+    this.entries.set(receiptId, { bytes: raw, binding, sourceTool, sha256, expiresAt });
+    this.occupied += raw.length;
+    return { receiptId, sourceTool, sha256, totalBytes: raw.length,
+      expiresAt: new Date(expiresAt).toISOString(), maxPageBytes: RESPONSE_EVIDENCE_PAGE_BYTES,
+      storage: 'process_memory' as const, sameSessionRequired: evidenceKey === undefined,
+      evidenceKeyRequired: evidenceKey !== undefined };
+  }
+  page(sessionId: string | undefined, input: EvidencePageRequest) {
+    this.sweep();
+    const binding = this.binding(sessionId, input?.evidenceKey);
+    if (!binding || !input || typeof input.receiptId !== 'string' ||
+      !TICKET.test(input.receiptId)) throw new Error('Invalid or expired response receipt');
+    const item = this.entries.get(input.receiptId);
+    if (!item || item.binding !== binding)
+      throw new Error('Invalid or expired response receipt');
+    if (input.expectedSha256 !== undefined &&
+      (!/^[a-fA-F0-9]{64}$/.test(input.expectedSha256) ||
+       input.expectedSha256.toLowerCase() !== item.sha256))
+      throw new Error('Response digest mismatch');
+    const offset = input.offset ?? 0, maxBytes = input.maxBytes ?? RESPONSE_EVIDENCE_PAGE_BYTES;
+    if (!Number.isSafeInteger(offset) || offset < 0 || offset >= item.bytes.length ||
+      !Number.isSafeInteger(maxBytes) || maxBytes < 256 || maxBytes > RESPONSE_EVIDENCE_PAGE_BYTES)
+      throw new Error('Invalid response page bounds');
+    const end = Math.min(item.bytes.length, offset + maxBytes);
+    const slice = item.bytes.subarray(offset, end);
+    return {
+      success: true, receiptId: input.receiptId, sourceTool: item.sourceTool,
+      encoding: 'base64' as const, data: slice.toString('base64'),
+      offset, returnedBytes: slice.length, totalBytes: item.bytes.length,
+      sha256: item.sha256, pageSha256: digest(slice),
+      nextOffset: end === item.bytes.length ? null : end,
+      expiresAt: new Date(item.expiresAt).toISOString(),
+    };
+  }
+  metrics() {
+    this.sweep();
+    return { entries: this.entries.size, bytes: this.occupied };
+  }
+  discard(receiptId: string) { this.remove(receiptId); }
+  clear() { for (const id of [...this.entries.keys()]) this.remove(id); }
+}
+export const responseEvidenceStore = new ResponseEvidenceStore();

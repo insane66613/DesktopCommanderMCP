@@ -46,6 +46,7 @@ import {
     InspectRepoIdentityArgsSchema,
     StageRepoPatchArgsSchema,
     InspectSourceBatchArgsSchema,
+    ReadResponseEvidencePageArgsSchema,
     ContextIndexArgsSchema,
     SummarizeTestLogArgsSchema,
     CreateDirectoryArgsSchema,
@@ -722,6 +723,13 @@ server.setRequestHandler(ListToolsRequestSchema, async () => {
                 description: "Bounded exact-commit Git slices with SHA-256 evidence. Prefer responseMode=compact for structured clients (no duplicate text); manifest returns hashes without code. Use paginateRequests=true to return bounded slices with nextRequestOffset and batchFingerprint; resume with the original requests. Legacy full text remains default for older clients. Supports exact_utf8, knownSelectedSha256 omission and opt-in dedupeBatchContent for duplicate bytes within the same response. No durable output store is added; source blobs can remain in a bounded 8 MiB/64-entry process-memory Git cache. No source mutations.",
                 inputSchema: zodToJsonSchema(InspectSourceBatchArgsSchema),
                 annotations: { title: "Inspect Bounded Git Source Batch", readOnlyHint: true,
+                    destructiveHint: false, openWorldHint: false },
+            },
+            {
+                name: "read_response_evidence_page",
+                description: "Recover an opted-in oversized read-only MCP response without rerunning the tool. Callers need the original receipt plus either the same transport session or the original 256-bit client evidenceKey for stateless transports. An evidenceKey is a transferable bearer proof, not authenticated agent identity. Returns exact base64 JSON bytes with offsets, SHA-256 and five-minute expiry. RAM-only, per-process, capped; no durable store or cross-session access. This never replays a mutation.",
+                inputSchema: zodToJsonSchema(ReadResponseEvidencePageArgsSchema),
+                annotations: { title: "Read Session-local Response Evidence", readOnlyHint: true,
                     destructiveHint: false, openWorldHint: false },
             },
             {
@@ -1505,7 +1513,8 @@ server.setRequestHandler(ListToolsRequestSchema, async () => {
 
 import * as handlers from './handlers/index.js';
 import { ServerResult } from './types.js';
-import { budgetToolResponse, serializedBytes } from './utils/response-budget.js';
+import { budgetToolResponse, serializedBytes, MAX_TOOL_RESPONSE_BYTES } from './utils/response-budget.js';
+import { responseEvidenceStore } from './utils/response-evidence.js';
 
 server.setRequestHandler(SetLevelRequestSchema, async (request) => {
     global.mcpTransport?.setLogLevel(request.params.level);
@@ -1513,6 +1522,12 @@ server.setRequestHandler(SetLevelRequestSchema, async (request) => {
 });
 
 const toolRequestOutcomes = new WeakMap<CallToolRequest, ToolCallOutcome & { execution_deduplicated: boolean }>();
+// Explicit opt-in; never retain mutation outcomes, UI previews, credential/config
+// tools or anything without a transport-authenticated session ID. Memory only.
+const RESPONSE_EVIDENCE_READ_TOOLS = new Set([
+    'read_file', 'read_multiple_files', 'list_directory', 'list_processes',
+    'list_sessions', 'get_usage_stats', 'get_file_info', 'get_coding_efficiency',
+]);
 
 server.setRequestHandler(CallToolRequestSchema, async (request: CallToolRequest, extra): Promise<ServerResult> => {
     const started = performance.now();
@@ -1522,8 +1537,42 @@ server.setRequestHandler(CallToolRequestSchema, async (request: CallToolRequest,
     let result: ServerResult | undefined;
     let bounded: ServerResult | undefined;
     try {
-        result = await executeCallToolRequest(request, extra?.signal);
+        if (request.params.name === 'read_response_evidence_page') {
+            try {
+                const parsed = ReadResponseEvidencePageArgsSchema.parse(request.params.arguments ?? {});
+                const page = responseEvidenceStore.page(extra?.sessionId, parsed);
+                result = {
+                    content: [{ type: 'text', text: 'Verified response evidence page; exact base64 JSON bytes and hashes in structuredContent.' }],
+                    structuredContent: page,
+                };
+            } catch {
+                // Do not reveal whether a foreign session's ticket exists.
+                result = { content: [{ type: 'text', text: 'Response receipt unavailable, expired or invalid.' }], isError: true };
+            }
+        } else {
+            result = await executeCallToolRequest(request, extra?.signal);
+        }
         bounded = budgetToolResponse(result);
+        const meta = request.params._meta as Record<string, unknown> | undefined;
+        if (meta?.deskcommandPreserveResponse === true &&
+            RESPONSE_EVIDENCE_READ_TOOLS.has(request.params.name) &&
+            request.params.arguments?.origin !== 'ui' &&
+            serializedBytes(result) > MAX_TOOL_RESPONSE_BYTES &&
+            !result.isError) {
+            const evidenceKey = typeof meta?.deskcommandEvidenceKey === 'string'
+                ? meta.deskcommandEvidenceKey : undefined;
+            const receipt = responseEvidenceStore.put(extra?.sessionId,
+                request.params.name, result, evidenceKey);
+            if (receipt) {
+                const annotated: ServerResult = {
+                    ...bounded,
+                    structuredContent: { ...(bounded.structuredContent ?? {}),
+                        responseEvidence: receipt },
+                };
+                if (serializedBytes(annotated) <= MAX_TOOL_RESPONSE_BYTES) bounded = annotated;
+                else responseEvidenceStore.discard(receipt.receiptId);
+            }
+        }
         return bounded;
     } finally {
         // One receipt per received request; execution history stays inside single-flight.
