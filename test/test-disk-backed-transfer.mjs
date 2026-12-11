@@ -70,6 +70,28 @@ try {
     }
     assert.equal(binaryTransferStats().count,0);
   });
+  test('failed cleanup remains accounted and retries without deleting unrelated state', async () => {
+    const m=await stageBinaryArtifact({sourcePath:source,expectedSha256:digest,expectedByteCount:bytes.length});
+    await assert.rejects(() => closeBinaryArtifact(m.transferId,
+      async () => {throw Object.assign(new Error('simulated access denied'), {code:'EACCES'});}), /access denied/);
+    assert.equal(binaryTransferStats().count,1,'failed removal must retain one slot');
+    assert.equal(binaryTransferStats().reservedBytes,bytes.length,'failed removal must retain byte reservation');
+    const ch=await getBinaryArtifactChunk({transferId:m.transferId,chunkIndex:0});
+    const received=readNativeSnapshot(ch.resource.uri);
+    assert.ok(received?.contents?.length===1);
+    assert.equal(await closeBinaryArtifact(m.transferId),true);
+    assert.equal(binaryTransferStats().reservedBytes,0);
+  });
+  test('failed staging cleanup remains reserved, never exposes invalid staged bytes, and retries', async () => {
+    const bad='f'.repeat(64);
+    await assert.rejects(stageBinaryArtifact({sourcePath:source,expectedSha256:bad,expectedByteCount:bytes.length},
+      async () => {throw Object.assign(new Error('simulated Windows deletion denial'),{code:'EACCES'});}), /hash/);
+    assert.equal(binaryTransferStats().count,1,'staging failure with blocked deletion still occupies quota');
+    const good=await stageBinaryArtifact({sourcePath:source,expectedSha256:digest,expectedByteCount:bytes.length});
+    assert.equal(binaryTransferStats().count,1,'next operation sweeps pending invalid stage before admission');
+    assert.equal(await closeBinaryArtifact(good.transferId),true);
+    assert.equal(binaryTransferStats().count,0);
+  });
   test('expired transfers cannot resume and release disk reservation on next read', async () => {
     const m=await stageBinaryArtifact({sourcePath:source,expectedSha256:digest,expectedByteCount:bytes.length});
     const clock=Date.now;

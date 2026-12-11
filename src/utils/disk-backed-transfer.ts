@@ -34,7 +34,7 @@ interface Transfer {
   chunkCount: number;
   expiresAt: number;
   createdAt: number;
-  state: 'copying' | 'ready';
+  state: 'copying' | 'ready' | 'closing' | 'cleanup_pending';
   activeReads: number;
   chunkHashes: string[];
 }
@@ -57,17 +57,32 @@ function assertId(id: string): void {
   if (!ID_RE.test(id)) throw new Error('Invalid artifact transfer identifier');
 }
 
-async function clean(entry: Transfer): Promise<void> {
-  if (entry.activeReads > 0) return;
-  if (active.get(entry.id) === entry) active.delete(entry.id);
-  // Directory generated using mkdtemp under a fixed private parent. Never
-  // accept or use a caller-controlled deletion path.
-  await rm(entry.directory, { recursive: true, force: true, maxRetries: 1 });
+type RemoveSpool = typeof rm;
+
+async function clean(entry: Transfer, remove: RemoveSpool = rm): Promise<void> {
+  if (entry.activeReads > 0 || entry.state === 'closing') return;
+  if (active.get(entry.id) !== entry) return;
+  if (entry.state === 'copying') return;
+  // Retain the capacity reservation until deletion actually completes. If a
+  // Windows handle blocks deletion, restore ready state and allow retry.
+  const priorState = entry.state;
+  entry.state = 'closing';
+  try {
+    await remove(entry.directory, { recursive: true, force: true, maxRetries: 1 });
+    if (active.get(entry.id) === entry) active.delete(entry.id);
+  } catch (error) {
+    entry.state = priorState;
+    throw error;
+  }
 }
 
 async function expire(now = Date.now()): Promise<void> {
   const expired = [...active.values()].filter(e => e.expiresAt <= now && e.activeReads === 0);
-  for (const entry of expired) await clean(entry);
+  for (const entry of expired) {
+    // Failed cleanup must stay accounted and be retried on future calls; one
+    // transient Windows handle must not prevent unrelated safe operations.
+    try { await clean(entry); } catch { /* reservation remains */ }
+  }
 }
 
 function manifest(entry: Transfer): TransferManifest {
@@ -95,7 +110,7 @@ async function ensureParent(): Promise<void> {
  */
 export async function stageBinaryArtifact(input: {
   sourcePath: string; expectedSha256: string; expectedByteCount: number;
-}): Promise<TransferManifest> {
+}, remove: RemoveSpool = rm): Promise<TransferManifest> {
   const { sourcePath, expectedSha256, expectedByteCount } = input;
   if (!HASH_RE.test(expectedSha256)) throw new Error('Expected SHA-256 required');
   if (!Number.isSafeInteger(expectedByteCount) || expectedByteCount < 1
@@ -174,8 +189,15 @@ export async function stageBinaryArtifact(input: {
     entry.state = 'ready';
     return manifest(entry);
   } catch (error) {
-    active.delete(id);
-    if (entry.directory) await rm(entry.directory, { recursive: true, force: true }).catch(() => {});
+    if (entry.directory) {
+      // A failed copy can also leave a Windows-locked file. Never release
+      // reserved bytes until the private directory is actually removed.
+      entry.state = 'cleanup_pending';
+      entry.expiresAt = Date.now();
+      try { await clean(entry, remove); } catch { /* retry later; still counted */ }
+    } else {
+      active.delete(id); // no directory was allocated
+    }
     throw error;
   }
 }
@@ -239,16 +261,16 @@ export async function getBinaryArtifactChunk(input: {
   }
 }
 
-export async function closeBinaryArtifact(transferId: string): Promise<boolean> {
+export async function closeBinaryArtifact(transferId: string, remove: RemoveSpool = rm): Promise<boolean> {
   assertId(transferId);
   await expire();
   const entry = active.get(transferId);
   if (!entry) return false;
   // Refuse deletion during staging/reads to avoid truncating an in-flight chunk.
-  if (entry.state !== 'ready' || entry.activeReads !== 0) {
+  if ((entry.state !== 'ready' && entry.state !== 'cleanup_pending') || entry.activeReads !== 0) {
     throw new Error('Transfer is busy');
   }
-  await clean(entry);
+  await clean(entry, remove);
   return true;
 }
 
