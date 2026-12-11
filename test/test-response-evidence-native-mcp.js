@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import {createHash,randomBytes} from 'node:crypto';
+import {existsSync} from 'node:fs';
 import path from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {Client} from '@modelcontextprotocol/sdk/client/index.js';
@@ -15,11 +16,16 @@ try{
   await client.connect(transport);
   const listed=await client.listTools();
   assert.ok(listed.tools.find(x=>x.name==='read_response_evidence_page'));
-  const opts={name:'read_multiple_files',arguments:{paths:[
-    'X:/Code/DesktopCommanderMCP/src/server.ts',
-    'X:/Code/DesktopCommanderMCP/src/output-schemas.ts',
-    'X:/Code/DesktopCommanderMCP/src/utils/coding-inspection.ts',
-  ]},_meta:{deskcommandPreserveResponse:true,deskcommandEvidenceKey:secret}};
+  const fixturePaths=[
+    path.resolve(here,'../src/server.ts'),
+    path.resolve(here,'../src/output-schemas.ts'),
+    path.resolve(here,'../src/utils/coding-inspection.ts'),
+  ];
+  for(const fixture of fixturePaths){
+    assert.ok(existsSync(fixture),`Native test fixture missing: ${fixture}`);
+  }
+  const opts={name:'read_multiple_files',arguments:{paths:fixturePaths},
+    _meta:{deskcommandPreserveResponse:true,deskcommandEvidenceKey:secret}};
   const response=await client.callTool(opts);
   assert.notEqual(response.isError,true,'Large read-only call rejected: '+
     JSON.stringify(response).slice(0,250));
