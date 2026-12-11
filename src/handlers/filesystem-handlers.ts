@@ -454,8 +454,8 @@ export async function handleInspectSourceBatch(args: unknown): Promise<ServerRes
         }
         const result = await inspectSourceBatch({ ...parsed, repoPath });
         const response: ServerResult = {
-            content: [{ type: 'text', text: parsed.responseMode === 'compact'
-                ? 'Verified ' + result.files.length + ' source slices; content and hashes in structuredContent.'
+            content: [{ type: 'text', text: (parsed.responseMode === 'compact' || parsed.responseMode === 'manifest')
+                ? 'Verified ' + result.files.length + ' source slices; hashes, omission flags and any delivered source are in structuredContent.'
                 : 'Verified source slices: ' + result.files.map(file => '[' + file.path + ':' + file.startLine +
                     '-' + file.endLine + ']\n' + (file.contentOmitted ? '[caller-confirmed hash; unchanged]' : file.content)).join('\n') }],
             structuredContent: { ...result },

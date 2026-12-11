@@ -198,6 +198,37 @@ const REPO_SNAPSHOT_OUTPUT_SCHEMA: JsonSchema = {
   additionalProperties: true,
 };
 
+const SOURCE_SLICE_OUTPUT_SCHEMA: JsonSchema = {
+  type: 'object',
+  required: ['path', 'startLine', 'endLine', 'totalLines', 'blobSha256',
+    'selectedSha256', 'content', 'returnedBytes', 'estimatedTokens',
+    'repeatedRead', 'contentOmitted'],
+  properties: {
+    path: { type: 'string' },
+    startLine: { type: 'integer' }, endLine: { type: 'integer' },
+    totalLines: { type: 'integer' }, blobSha256: { type: 'string', pattern: '^[a-f0-9]{64}$' },
+    selectedSha256: { type: 'string', pattern: '^[a-f0-9]{64}$' },
+    content: { type: 'string' }, returnedBytes: { type: 'integer' },
+    estimatedTokens: { type: 'integer' }, repeatedRead: { type: 'boolean' },
+    contentOmitted: { type: 'boolean' },
+    omissionReason: { type: 'string', enum: ['manifest_only', 'known_hash', 'batch_duplicate'] },
+    contentEncoding: { type: 'string', enum: ['exact_utf8'] },
+    byteStart: { type: 'integer' }, byteEndExclusive: { type: 'integer' },
+    sourceSymbol: { type: 'string' },
+  },
+  additionalProperties: false,
+};
+
+const GRAPH_MATCH_OUTPUT_SCHEMA: JsonSchema = {
+  type: 'object',
+  required: ['id', 'label', 'sourceFile'],
+  properties: {
+    id: { type: 'string' }, label: { type: 'string' },
+    sourceFile: { type: ['string', 'null'] },
+  },
+  additionalProperties: false,
+};
+
 export const OUTPUT_SCHEMAS: Record<string, JsonSchema> = {
   get_config: GET_CONFIG_OUTPUT_SCHEMA,
   get_environment_info: ENVIRONMENT_INFO_OUTPUT_SCHEMA,
@@ -250,9 +281,14 @@ export const OUTPUT_SCHEMAS: Record<string, JsonSchema> = {
       'estimatedTokens', 'repeatedReads'],
     properties: {
       success: { type: 'boolean' }, sourceCommit: { type: 'string' },
-      sourceKind: { type: 'string' }, files: { type: 'array', items: { type: 'object', additionalProperties: true } },
+      sourceKind: { type: 'string' }, files: { type: 'array', items: SOURCE_SLICE_OUTPUT_SCHEMA },
       returnedBytes: { type: 'integer' }, estimatedTokens: { type: 'integer' },
-      repeatedReads: { type: 'integer' }, actualContextRemaining: { type: 'null' },
+      repeatedReads: { type: 'integer' }, omittedBytes: { type: 'integer' },
+      estimatedTokensMethod: { type: 'string' }, actualContextRemaining: { type: 'null' },
+      requestOffset: { type: 'integer' }, requestCount: { type: 'integer' },
+      nextRequestOffset: { type: ['integer', 'null'] },
+      paginationComplete: { type: 'boolean' },
+      batchFingerprint: { type: 'string', pattern: '^[a-f0-9]{64}$' },
     },
     additionalProperties: true,
   },
@@ -267,7 +303,7 @@ export const OUTPUT_SCHEMAS: Record<string, JsonSchema> = {
       graphSha256: { type: 'string' }, indexTime: { type: ['string', 'null'] },
       discoveryOnly: { type: 'boolean', const: true },
       exactSourceNotReturned: { type: 'boolean', const: true },
-      matches: { type: 'array', items: { type: 'object', additionalProperties: true } },
+      matches: { type: 'array', items: GRAPH_MATCH_OUTPUT_SCHEMA },
       context: { type: 'string' }, contextSha256: { type: 'string' },
       contextStoreManifestSha256: { type: 'string' },
       contextBytes: { type: 'integer' }, truncated: { type: 'boolean' },

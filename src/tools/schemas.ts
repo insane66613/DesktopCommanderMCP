@@ -197,7 +197,12 @@ export const InspectSourceBatchArgsSchema = z.object({
     }),
   ])).min(1).max(20),
   sourceEncoding: z.enum(['normalized', 'exact_utf8']).optional(),
-  responseMode: z.enum(['full', 'compact']).optional(),
+  // Legacy full text remains default; structured clients should use compact.
+  responseMode: z.enum(['full', 'compact', 'manifest']).optional(),
+  paginateRequests: z.boolean().optional(),
+  dedupeBatchContent: z.boolean().optional(),
+  requestOffset: z.number().int().min(0).max(19).optional(),
+  expectedBatchFingerprint: z.string().regex(/^[a-fA-F0-9]{64}$/).optional(),
   maxTotalBytes: z.number().int().min(512).max(16384).optional(),
   maxEstimatedTokens: z.number().int().min(1).max(4000).optional(),
 });

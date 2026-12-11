@@ -60,8 +60,12 @@ export interface InspectSourceBatchInput {
   requests: SourceSliceRequest[];
   maxTotalBytes?: number;
   maxEstimatedTokens?: number;
-  responseMode?: 'full' | 'compact';
+  responseMode?: 'full' | 'compact' | 'manifest';
   sourceEncoding?: 'normalized' | 'exact_utf8';
+  paginateRequests?: boolean;
+  dedupeBatchContent?: boolean;
+  requestOffset?: number;
+  expectedBatchFingerprint?: string;
 }
 
 function git(repo: string, args: string[], maxBuffer = MAX_FILE_BYTES + 1024): Buffer {
@@ -88,6 +92,16 @@ export async function inspectSourceBatch(
     throw new Error('Invalid sourceEncoding');
   }
   const exactEncoding = input.sourceEncoding === 'exact_utf8';
+  if (input.responseMode !== undefined && !['full', 'compact', 'manifest'].includes(input.responseMode))
+    throw new Error('Invalid responseMode');
+  const pagination = input.paginateRequests === true;
+  const requestOffset = input.requestOffset ?? 0;
+  if (!Number.isSafeInteger(requestOffset) || requestOffset < 0 || requestOffset >= input.requests.length)
+    throw new Error('requestOffset must address an existing request');
+  if (requestOffset > 0 && !pagination)
+    throw new Error('requestOffset requires paginateRequests');
+  if (input.expectedBatchFingerprint !== undefined && !/^[a-fA-F0-9]{64}$/.test(input.expectedBatchFingerprint))
+    throw new Error('Invalid expectedBatchFingerprint');
   const maxTotalBytes = input.maxTotalBytes ?? MAX_BATCH_BYTES;
   if (!Number.isInteger(maxTotalBytes) || maxTotalBytes < 512 || maxTotalBytes > MAX_BATCH_BYTES) {
     throw new Error('maxTotalBytes must be 512-16384 bytes');
@@ -102,6 +116,14 @@ export async function inspectSourceBatch(
   }
   // One literal, NUL-delimited tree lookup and one length-framed blob read.
   const requests = input.requests;
+  // Deterministic continuation identity: Git source, ordered requests and encoding.
+  // Not a security token. Every page is independently authorized and HEAD-verified.
+  const batchFingerprint = sha256(Buffer.from(JSON.stringify({
+    commonGitDirectory: identity.gitCommonDirectory, commit: identity.commit,
+    requests, sourceEncoding: input.sourceEncoding ?? 'normalized',
+  }), 'utf8'));
+  if (requestOffset > 0 && input.expectedBatchFingerprint?.toLowerCase() !== batchFingerprint)
+    throw new Error('Pagination fingerprint mismatch; repeat the original request list');
   for (const req of requests) {
     if (!req || !isSafeRepoSourcePath(req.path)) throw new Error('Unsafe source path');
     if (req.kind === 'symbol') {
@@ -173,6 +195,7 @@ export async function inspectSourceBatch(
     blobSha256: string; selectedSha256: string; content: string;
     returnedBytes: number; estimatedTokens: number; repeatedRead: boolean; contentOmitted: boolean;
     contentEncoding?: 'exact_utf8'; byteStart?: number; byteEndExclusive?: number; sourceSymbol?: string;
+    omissionReason?: 'manifest_only' | 'known_hash' | 'batch_duplicate';
   }> = [];
   // Offsets are computed from original Git bytes, never from a normalized
   // string. Cache only within the request; no caller output is persisted.
@@ -181,7 +204,10 @@ export async function inspectSourceBatch(
   let totalBytes = 0;
   let repeatedReads = 0;
   let omittedBytes = 0;
-  for (const req of requests) {
+  let nextRequestOffset: number | null = null;
+  const deliveredHashes = new Set<string>();
+  for (let index = requestOffset; index < requests.length; index++) {
+    const req = requests[index];
     const objectId = entries.get(req.path)!;
     const { blob, lines } = blobCache.get(objectId)!;
     let startLine: number, endLine: number;
@@ -228,15 +254,23 @@ export async function inspectSourceBatch(
     }
     const content = bytes.toString('utf8');
     const selectedSha256 = sha256(bytes);
-    const contentOmitted = req.knownSelectedSha256?.toLowerCase() === selectedSha256;
+    const knownHashMatch = req.knownSelectedSha256?.toLowerCase() === selectedSha256;
+    const duplicateInBatch = input.dedupeBatchContent === true && deliveredHashes.has(selectedSha256);
+    const contentOmitted = knownHashMatch || input.responseMode === 'manifest' || duplicateInBatch;
+    const nextBytes = contentOmitted ? 0 : bytes.length;
+    const bytesExceeded = totalBytes + nextBytes > maxTotalBytes;
+    const tokensExceeded = Math.ceil((totalBytes + nextBytes) / 4) > maxEstimatedTokens;
+    if (bytesExceeded || tokensExceeded) {
+      if (!pagination || files.length === 0)
+        throw new Error(bytesExceeded
+          ? 'Requested source slices exceed explicit aggregate byte budget; reduce ranges'
+          : 'Estimated source tokens exceed explicit budget; reduce ranges');
+      nextRequestOffset = index;
+      break;
+    }
     if (contentOmitted) omittedBytes += bytes.length;
-    totalBytes += contentOmitted ? 0 : bytes.length;
-    if (totalBytes > maxTotalBytes) {
-      throw new Error('Requested source slices exceed explicit aggregate byte budget; reduce ranges');
-    }
-    if (Math.ceil(totalBytes / 4) > maxEstimatedTokens) {
-      throw new Error('Estimated source tokens exceed explicit budget; reduce ranges');
-    }
+    else deliveredHashes.add(selectedSha256);
+    totalBytes += nextBytes;
     const signature = sha256(Buffer.from(identity.gitCommonDirectory + '\n' +
       identity.commit + '\n' + objectId + '\n' + startLine + ':' + endLine + (exactEncoding ? ':exact_utf8' : '')));
     const repeatedRead = recentReads.has(signature);
@@ -256,6 +290,9 @@ export async function inspectSourceBatch(
       content: contentOmitted ? '' : content, returnedBytes: contentOmitted ? 0 : bytes.length,
       estimatedTokens: contentOmitted ? 0 : Math.ceil(bytes.length / 4),
       repeatedRead, contentOmitted,
+      ...(contentOmitted ? { omissionReason: knownHashMatch ? 'known_hash' as const
+        : input.responseMode === 'manifest' ? 'manifest_only' as const
+        : 'batch_duplicate' as const } : {}),
     });
   }
   // The optional evidence/discovery mode rejects a changed HEAD instead of
@@ -269,6 +306,8 @@ export async function inspectSourceBatch(
     estimatedTokensMethod: 'UTF-8 bytes divided by four; NOT an actual model tokenizer',
     files, returnedBytes: totalBytes, estimatedTokens: Math.ceil(totalBytes / 4),
     repeatedReads, omittedBytes, actualContextRemaining: null,
+    ...(pagination ? { requestOffset, requestCount: requests.length, batchFingerprint,
+      nextRequestOffset, paginationComplete: nextRequestOffset === null } : {}),
   };
 }
 
