@@ -65,9 +65,10 @@ five-minute monotonic *accessibility* deadline and 6,144 raw bytes per page. The
 `expiresAt` field is an informational wall-clock estimate captured when the ticket
 is created; a later system-clock jump can make it differ from elapsed expiry.
 The allocating custody's oldest receipts are evicted first; global saturation refuses the new receipt rather than evicting another custody's bytes. No binding has an unconditional global reservation. Expired receipts become inaccessible
-on the next read or write, which also zeroes retained bytes; without a subsequent
-call, a buffer may remain in bounded process RAM past its nominal TTL. There is no
-background scheduler. Oversized, failed, unbound (no session or valid key) or ineligible responses
+on read or write. A single unreferenced expiry timer also clears and zeroizes
+expired buffers in an idle process, without keeping the process alive. Event-loop
+stalls can delay physical zeroization beyond the nominal TTL; the monotonic deadline
+still prevents a late page read. No durable scheduler or disk copy is introduced. Oversized, failed, unbound (no session or valid key) or ineligible responses
 keep the old bounded fallback without implying that raw bytes survived.
 No result can be looked up by a filename, tool name or user-supplied label.
 The server returns no repeat-execution instruction for successful writes.
@@ -88,11 +89,14 @@ of an authenticated account or permission to share an execution.
 
 Each issued receipt creates a bounded `response_evidence_receipt_issued`
 history event joining its receiving request to the producing invocation.
+Each issuance event has a fresh server-generated `receiptEventId`; the client's
+`sanitycloud_request_id` is a nonunique correlation hint, not event identity.
 This event indicates whether a request was deduplicated and records only
 opaque process-local causal markers and a custody *class*. It excludes the
 receipt ID, bearer evidence key, raw binding, page bytes and source contents.
 The server composes the existing close hook and clears the RAM store even if
-that earlier hook fails. No timer or durable replay mechanism is introduced.
+that earlier hook fails. The unreferenced expiry timer is process-local and
+introduces no durable replay mechanism.
 
 ## Causality and journal privacy
 Each retained receipt carries a server-generated invocation ID and the

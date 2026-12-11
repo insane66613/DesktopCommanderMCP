@@ -1620,6 +1620,8 @@ server.setRequestHandler(CallToolRequestSchema, async (request: CallToolRequest,
                             content: [{ type: 'text', text: 'Response evidence issued; opaque receipt withheld.' }],
                             structuredContent: {
                                 receiptIssued: true,
+                                // Do not treat a caller's correlation hint as a unique event ID.
+                                receiptEventId: randomBytes(16).toString('hex'),
                                 receiptRequestId: receipt.receiptRequestId,
                                 sourceRequestId: receipt.sourceRequestId,
                                 invocationId: receipt.invocationId,

@@ -2,7 +2,7 @@ import { createHash, randomBytes } from 'node:crypto';
 import { performance } from 'node:perf_hooks';
 import type { ServerResult } from '../types.js';
 
-/** Session-local opt-in, RAM-only lossless overflow cache. No disk, timers, indexing or mutation replay. */
+/** Session-local opt-in, RAM-only lossless overflow cache. No disk, indexing or mutation replay. */
 export const RESPONSE_EVIDENCE_MAX_BYTES = 2 * 1024 * 1024;
 export const RESPONSE_EVIDENCE_TOTAL_BYTES = 8 * 1024 * 1024;
 export const RESPONSE_EVIDENCE_MAX_ENTRIES = 16;
@@ -40,15 +40,34 @@ type Entry = {
 export class ResponseEvidenceStore {
   private entries = new Map<string, Entry>();
   private occupied = 0;
+  private expiryTimer: ReturnType<typeof setTimeout> | null = null;
   constructor(
     private readonly wallClock: () => number = Date.now,
     private readonly elapsedClock: () => number = () => performance.now(),
+    private readonly createTimer: typeof setTimeout = setTimeout,
+    private readonly stopTimer: typeof clearTimeout = clearTimeout,
   ) {}
+  // A single unref'd timer targets the earliest monotonic deadline. No
+  // idle process can retain expired bytes indefinitely; shutdown is unblocked.
+  private scheduleExpiry() {
+    if (this.expiryTimer !== null) this.stopTimer(this.expiryTimer);
+    this.expiryTimer = null;
+    if (this.entries.size === 0) return;
+    let next = Infinity;
+    for (const entry of this.entries.values()) next = Math.min(next, entry.elapsedDeadline);
+    const delay = Math.max(1, Math.ceil(next - this.elapsedClock()));
+    this.expiryTimer = this.createTimer(() => {
+      this.expiryTimer = null;
+      this.sweep();
+    }, delay);
+    this.expiryTimer.unref();
+  }
   private sweep() {
     const now = this.elapsedClock();
     for (const [id, value] of this.entries) {
       if (value.elapsedDeadline <= now) this.remove(id);
     }
+    this.scheduleExpiry();
   }
   private remove(id: string) {
     const entry = this.entries.get(id);
@@ -116,6 +135,7 @@ export class ResponseEvidenceStore {
       receiptRequestId: origin?.receiptRequestId ?? origin?.requestId ?? randomBytes(16).toString('hex'),
       executionDeduplicated: origin?.executionDeduplicated === true });
     this.occupied += raw.length;
+    this.scheduleExpiry();
     return { receiptId, sourceTool, sha256, totalBytes: raw.length,
       invocationId: this.entries.get(receiptId)!.invocationId,
       sourceRequestId: this.entries.get(receiptId)!.sourceRequestId,
@@ -160,8 +180,8 @@ export class ResponseEvidenceStore {
     this.sweep();
     return { entries: this.entries.size, bytes: this.occupied };
   }
-  discard(receiptId: string) { this.remove(receiptId); }
-  clear() { for (const id of [...this.entries.keys()]) this.remove(id); }
+  discard(receiptId: string) { this.remove(receiptId); this.scheduleExpiry(); }
+  clear() { for (const id of [...this.entries.keys()]) this.remove(id); this.scheduleExpiry(); }
 }
 /** Compose the existing SDK close callback instead of replacing it silently.
  * This process owns only one server transport. Transport disconnect or restart

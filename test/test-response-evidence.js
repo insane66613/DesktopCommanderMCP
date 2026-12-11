@@ -188,6 +188,24 @@ const count=fair.metrics();
 assert.equal(fair.put('too-large','read_file',{content:[{type:'text',text:'x'.repeat(30*1024*1024)}]}),null);
 assert.deepEqual(fair.metrics(),count);
 fair.clear();
+// Expired RAM must be zeroized by an unreferenced timer even with no access.
+let idleNow = 1000, idleTask, unrefCount = 0;
+const idleStore = new ResponseEvidenceStore(() => 0, () => idleNow,
+  (run, delay) => {
+    idleTask = {run, delay, unref(){unrefCount++}};
+    return idleTask;
+  },
+  () => {});
+const idleReceipt = idleStore.put('idle','read_file',clockFixture);
+assert(idleReceipt && idleTask, 'expiry must schedule without a later read');
+assert.equal(unrefCount,1,'timer must not keep process alive');
+const idleBytes = idleStore.entries.get(idleReceipt.receiptId).bytes;
+assert(idleBytes.some(value=>value!==0));
+idleNow += RESPONSE_EVIDENCE_TTL_MS + 1;
+idleTask.run(); // No page(), put(), or metrics() before zeroization.
+assert(idleBytes.every(value=>value===0),'idle expiry must overwrite retained bytes');
+assert.equal(idleStore.entries.size,0,'expired entry removed without access');
+console.log('PASS idle expiry unref timer zeroizes bytes without a follow-up call');
 console.log('PASS transport-scoped custody, fair per-binding quotas, source lineage, single serialization and oversize admission');
 
 console.log('PASS session-bound response evidence, strict MCP JSON schema, lossless binary paging, expiry, quotas and failures');
