@@ -194,20 +194,28 @@ function Assert-DescendantAcl([string]$root, [bool]$privateHistory) {
         if (($node.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) {
             throw "Reparse-point descendant cannot be attested: $($node.FullName)"
         }
-        foreach ($ace in (Get-Acl -LiteralPath $node.FullName -ErrorAction Stop).Access) {
-            if ($ace.AccessControlType -ne [Security.AccessControl.AccessControlType]::Allow) { continue }
-            # An ACL may contain a legitimate raw (currently unresolvable)
-            # Windows SID, e.g. an archived AppContainer capability. The
-            # numeric SID itself is authoritative and MUST still be checked
-            # against the same private-history / write-capability barriers.
-            # Only a named NTAccount that cannot be converted to a SID is
-            # unidentifiable and must fail closed.
-            if ($ace.IdentityReference -is [Security.Principal.SecurityIdentifier]) {
-                $sid = $ace.IdentityReference.Value
-            } else {
-                try { $sid = $ace.IdentityReference.Translate([Security.Principal.SecurityIdentifier]).Value }
-                catch { throw "Unresolvable descendant principal: $($node.FullName)" }
+        # Enumerate the authoritative raw DACL once. Windows Get-Acl's
+        # NTAccount reverse-lookup can fail for ordinary built-in AppContainer
+        # principals or raw archived SIDs. Comparing individual raw ACEs by
+        # their actual numeric SecurityIdentifier and AccessMask eliminates
+        # display-name spoofing and descriptor-wide unrelated-ACE matching.
+        $nodeAcl = Get-Acl -LiteralPath $node.FullName -ErrorAction Stop
+        $descriptor = [Security.AccessControl.RawSecurityDescriptor]::new(
+            $nodeAcl.GetSecurityDescriptorBinaryForm(), 0)
+        $dacl = $descriptor.DiscretionaryAcl
+        if ($null -eq $dacl) { throw "Unrestricted or missing raw DACL: $($node.FullName)" }
+        foreach ($ace in $dacl) {
+            # An unknown/object/callback ACE might hide conditional grants.
+            # Windows files in the admitted release use ordinary CommonAce.
+            if ($ace -isnot [Security.AccessControl.CommonAce] -or $ace.IsCallback) {
+                throw "Unsupported raw descendant ACE: $($node.FullName)"
             }
+            if ($ace.AceQualifier -eq [Security.AccessControl.AceQualifier]::AccessDenied) { continue }
+            if ($ace.AceQualifier -ne [Security.AccessControl.AceQualifier]::AccessAllowed) {
+                throw "Unsupported raw descendant ACE qualifier: $($node.FullName)"
+            }
+            $sid = $ace.SecurityIdentifier.Value
+            $mask = [int]$ace.AccessMask
             if ($privateHistory -and $sid -notin $trusted) {
                 # Path-component boundary prevents a lookalike sibling such as
                 # chrome-win64-malicious from qualifying for read-only access.
@@ -219,12 +227,20 @@ function Assert-DescendantAcl([string]$root, [bool]$privateHistory) {
                         [StringComparison]::OrdinalIgnoreCase)
                 $safeChromeRead = $underChromeBinary -and
                     $sid -in $chromeReadSids -and
-                    $ace.FileSystemRights -eq $chromeExactRead
+                    $mask -eq [int]$chromeExactRead
                 if (-not $safeChromeRead) {
                     throw "Untrusted principal retains history access: $($node.FullName)"
                 }
             }
-            if ($sid -notin $trusted -and (([int]$ace.FileSystemRights -band $writeBits) -ne 0)) {
+            # The raw ACE mask has NOT been passed through Windows MapGenericMask
+            # for file objects. Reject all untrusted generic rights explicitly
+            # rather than incorrectly assuming a specific-rights bitwise
+            # check accounts for GENERIC_ALL/WRITE/READ/EXECUTE (bits 31..28).
+            # Read-only generic ACEs are conservative HOLD until mapped.
+            if ($sid -notin $trusted -and (($mask -band 0xF0000000) -ne 0)) {
+                throw "Untrusted principal retains descendant write capability (unmapped generic mask): $($node.FullName)"
+            }
+            if ($sid -notin $trusted -and (($mask -band $writeBits) -ne 0)) {
                 throw "Untrusted principal retains descendant write capability: $($node.FullName)"
             }
         }
