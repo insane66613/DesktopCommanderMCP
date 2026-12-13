@@ -27,10 +27,14 @@ function Assert-TrustedObject([string]$path,[bool]$mustBeProtected) {
         throw ('Untrusted operator reparse point: '+$path)
     }
     $acl=Get-Acl -LiteralPath $path -ErrorAction Stop
+    if ($acl.GetOwner([Security.Principal.SecurityIdentifier]).Value -notin $trusted) {
+        throw ('Untrusted operator object owner can rewrite DACL: '+$path)
+    }
     if ($mustBeProtected -and -not $acl.AreAccessRulesProtected) {
         throw ('Unprotected operator ACL: '+$path)
     }
     $bits=[int][Security.AccessControl.FileSystemRights]::Write -bor
+        [int][Security.AccessControl.FileSystemRights]::DeleteSubdirectoriesAndFiles -bor
         [int][Security.AccessControl.FileSystemRights]::Delete -bor
         [int][Security.AccessControl.FileSystemRights]::ChangePermissions -bor
         [int][Security.AccessControl.FileSystemRights]::TakeOwnership
@@ -90,14 +94,19 @@ if ($Mode -eq 'Apply' -and (-not $AcknowledgeOwnerApproval -or
 # No other source directory, arbitrary script path, or caller-provided hash.
 $parameters=@{
     Mode=$Mode
-    ExpectedCommit=[string]$manifest.source_commit
-    ExpectedManifestSha256=[string]$manifest.release_manifest_sha256
-    ExpectedCompiledFiles=[int]$manifest.compiled_files
-    ExpectedTrustRevision=[string]$manifest.trust_revision
-    ExpectedTrustDigest=[string]$manifest.trust_digest
-    ReleaseRoot=[string]$manifest.release_root
     AcknowledgeOwnerApproval=[bool]$AcknowledgeOwnerApproval
 }
-if ($Mode -eq 'Apply') { $parameters.EvidenceDirectory=$EvidenceDirectory }
+if ($Mode -eq 'Apply') {
+    # Hardener independently reloads and pins the owner manifest. Supplying
+    # any trust parameter directly would violate its no-caller-pins gate.
+    $parameters.EvidenceDirectory=$EvidenceDirectory
+} else {
+    $parameters.ExpectedCommit=[string]$manifest.source_commit
+    $parameters.ExpectedManifestSha256=[string]$manifest.release_manifest_sha256
+    $parameters.ExpectedCompiledFiles=[int]$manifest.compiled_files
+    $parameters.ExpectedTrustRevision=[string]$manifest.trust_revision
+    $parameters.ExpectedTrustDigest=[string]$manifest.trust_digest
+    $parameters.ReleaseRoot=[string]$manifest.release_root
+}
 & $source @parameters
 if (-not $?) { throw 'Protected hardener rejected the requested operation' }

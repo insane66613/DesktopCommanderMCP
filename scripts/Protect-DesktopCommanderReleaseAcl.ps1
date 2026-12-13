@@ -27,13 +27,71 @@ $gitExe = 'C:\Program Files\Git\cmd\git.exe'
 if (-not (Test-Path -LiteralPath $gitExe)) { throw 'Protected Git executable missing' }
 if ($Mode -eq 'Apply' -and -not $AcknowledgeOwnerApproval) { throw 'Explicit owner approval flag required' }
 if ($Mode -eq 'Apply' -and -not $FixtureRoot) {
-    # A checkout script cannot attest itself while its code tree is writable.
-    # The independently owner-protected launcher verifies this file's exact
-    # hash BEFORE execution, from the anchored Program Files root.
-    $protected='C:\Program Files\SanityCloud\DesktopCommanderAcl\Protect-DesktopCommanderReleaseAcl.ps1'
-    if ([IO.Path]::GetFullPath($MyInvocation.MyCommand.Path) -ine $protected) {
-        throw 'Production ACL Apply requires independently protected owner launcher'
+    # A direct invocation is never allowed to substitute caller trust pins.
+    # Enforce the fixed, independently protected authority manifest AGAIN
+    # inside the hardener. The launcher checks before Send, the hardener
+    # checks before ANY target or rollback-evidence mutation.
+    $secureRoot='C:\Program Files\SanityCloud\DesktopCommanderAcl'
+    $self=[IO.Path]::GetFullPath($MyInvocation.MyCommand.Path)
+    $expectedSelf=Join-Path $secureRoot 'Protect-DesktopCommanderReleaseAcl.ps1'
+    $authorityPath=Join-Path $secureRoot 'release-authority.json'
+    if ($self -ine $expectedSelf) {
+        throw 'Production ACL Apply requires a separately protected owner trust root'
     }
+    $pinKeys=@('ExpectedCommit','ExpectedManifestSha256','ExpectedCompiledFiles',
+        'ExpectedTrustRevision','ExpectedTrustDigest','ReleaseRoot','PortalRoot','InstallRoot')
+    if (@($PSBoundParameters.Keys|Where-Object{$_ -in $pinKeys}).Count) {
+        throw 'Direct caller-supplied production trust pins are forbidden'
+    }
+    $currentOwner=[Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+    $trustedSids=@($currentOwner,'S-1-5-18','S-1-5-32-544')
+    $writeMask=[int][Security.AccessControl.FileSystemRights]::Write -bor
+        [int][Security.AccessControl.FileSystemRights]::Delete -bor
+        [int][Security.AccessControl.FileSystemRights]::DeleteSubdirectoriesAndFiles -bor
+        [int][Security.AccessControl.FileSystemRights]::ChangePermissions -bor
+        [int][Security.AccessControl.FileSystemRights]::TakeOwnership
+    foreach($candidate in @($secureRoot,$self,$authorityPath)) {
+        $item=Get-Item -LiteralPath $candidate -Force -ErrorAction Stop
+        if (($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) {
+            throw 'Untrusted production authority reparse point'
+        }
+        $access=Get-Acl -LiteralPath $candidate -ErrorAction Stop
+        if ($access.GetOwner([Security.Principal.SecurityIdentifier]).Value -notin $trustedSids) {
+            throw 'Untrusted production authority object owner can rewrite DACL'
+        }
+        if (-not $access.AreAccessRulesProtected) {
+            throw 'Unprotected production authority ACL'
+        }
+        foreach($ace in @($access.Access)) {
+            if ($ace.AccessControlType -ne [Security.AccessControl.AccessControlType]::Allow) { continue }
+            $sid=$ace.IdentityReference.Translate([Security.Principal.SecurityIdentifier]).Value
+            if ($sid -notin $trustedSids -and
+                (([int]$ace.FileSystemRights -band $writeMask) -ne 0)) {
+                throw 'Production authority directory or file is mutable by another principal'
+            }
+        }
+    }
+    $authority=Get-Content -LiteralPath $authorityPath -Raw |ConvertFrom-Json
+    if ($authority.schema -cne 'desktopcommander-acl-authority-v1' -or
+        $authority.mode -cne 'owner_existing_operator_only' -or
+        [string]$authority.source_commit -cnotmatch '^[A-Fa-f0-9]{40}$' -or
+        [string]$authority.release_manifest_sha256 -cnotmatch '^[A-Fa-f0-9]{64}$' -or
+        [string]$authority.hardener_sha256 -cnotmatch '^[A-Fa-f0-9]{64}$' -or
+        [string]$authority.trust_digest -cnotmatch '^[A-Fa-f0-9]{64}$' -or
+        [string]$authority.trust_revision -cnotmatch '^RCP-[A-Za-z0-9-]{12,100}$' -or
+        [int]$authority.compiled_files -lt 1 -or
+        [string]$authority.release_root -cnotmatch '^X:[\\/]MCP[\\/]releases[\\/]desktopcommander-[A-Za-z0-9-]{8,120}$') {
+        throw 'Protected production authority manifest invalid'
+    }
+    if ((Get-FileHash -LiteralPath $self -Algorithm SHA256).Hash -ine [string]$authority.hardener_sha256) {
+        throw 'Protected production hardener SHA256 mismatch before mutation'
+    }
+    $ExpectedCommit=[string]$authority.source_commit
+    $ExpectedManifestSha256=[string]$authority.release_manifest_sha256
+    $ExpectedCompiledFiles=[int]$authority.compiled_files
+    $ExpectedTrustRevision=[string]$authority.trust_revision
+    $ExpectedTrustDigest=[string]$authority.trust_digest
+    $ReleaseRoot=[string]$authority.release_root
 }
 if ($InjectFixtureFailureAfterFirstTarget -and -not $FixtureRoot) { throw 'Fault injection permitted only for a synthetic fixture' }
 if ($Mode -eq 'Apply' -and [string]::IsNullOrWhiteSpace($EvidenceDirectory)) { throw 'EvidenceDirectory required for Apply' }

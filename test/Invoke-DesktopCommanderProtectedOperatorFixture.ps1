@@ -21,6 +21,27 @@ Copy-Item -LiteralPath $source -Destination $copy
 $pin=(Get-FileHash $copy -Algorithm SHA256).Hash
 $good=& $launcher -FixtureOnly -Mode Audit -FixtureDirectory $fixture -FixtureExpectedSha256 $pin
 if($good -ne 'PINNED_FIXTURE_SOURCE_PASS'){throw 'Pinned protected operator positive fixture failed'}
+# A directory's DELETE_CHILD permission can replace protected children even
+# when the child itself has no direct untrusted Write/Modify ACE.
+$originalRootSddl=(Get-Acl $fixture).Sddl
+$rootAcl=Get-Acl $fixture
+$usersSid=[Security.Principal.SecurityIdentifier]::new('S-1-5-32-545')
+$deleteChild=[Security.AccessControl.FileSystemAccessRule]::new(
+    $usersSid,[Security.AccessControl.FileSystemRights]::DeleteSubdirectoriesAndFiles,
+    [Security.AccessControl.InheritanceFlags]::None,
+    [Security.AccessControl.PropagationFlags]::None,
+    [Security.AccessControl.AccessControlType]::Allow)
+[void]$rootAcl.AddAccessRule($deleteChild)
+Set-Acl -LiteralPath $fixture -AclObject $rootAcl
+$untrustedReason=''
+try { & $launcher -FixtureOnly -Mode Audit -FixtureDirectory $fixture -FixtureExpectedSha256 $pin|Out-Null }
+catch { $untrustedReason=$_.Exception.Message }
+$restore=Get-Acl $fixture
+$restore.SetSecurityDescriptorSddlForm($originalRootSddl)
+Set-Acl -LiteralPath $fixture -AclObject $restore
+if($untrustedReason -notmatch 'Mutable operator trust anchor') {
+    throw ('Untrusted DELETE_CHILD root ACE not rejected: '+$untrustedReason)
+}
 Add-Content -LiteralPath $copy -Value '# synthetic tamper'
 $before=(Get-FileHash $copy -Algorithm SHA256).Hash
 $reason=''
