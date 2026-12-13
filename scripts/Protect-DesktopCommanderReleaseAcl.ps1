@@ -196,8 +196,18 @@ function Assert-DescendantAcl([string]$root, [bool]$privateHistory) {
         }
         foreach ($ace in (Get-Acl -LiteralPath $node.FullName -ErrorAction Stop).Access) {
             if ($ace.AccessControlType -ne [Security.AccessControl.AccessControlType]::Allow) { continue }
-            try { $sid = $ace.IdentityReference.Translate([Security.Principal.SecurityIdentifier]).Value }
-            catch { throw "Unresolvable descendant principal: $($node.FullName)" }
+            # An ACL may contain a legitimate raw (currently unresolvable)
+            # Windows SID, e.g. an archived AppContainer capability. The
+            # numeric SID itself is authoritative and MUST still be checked
+            # against the same private-history / write-capability barriers.
+            # Only a named NTAccount that cannot be converted to a SID is
+            # unidentifiable and must fail closed.
+            if ($ace.IdentityReference -is [Security.Principal.SecurityIdentifier]) {
+                $sid = $ace.IdentityReference.Value
+            } else {
+                try { $sid = $ace.IdentityReference.Translate([Security.Principal.SecurityIdentifier]).Value }
+                catch { throw "Unresolvable descendant principal: $($node.FullName)" }
+            }
             if ($privateHistory -and $sid -notin $trusted) {
                 # Path-component boundary prevents a lookalike sibling such as
                 # chrome-win64-malicious from qualifying for read-only access.
