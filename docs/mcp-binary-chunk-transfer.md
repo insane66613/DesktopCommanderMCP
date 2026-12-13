@@ -13,7 +13,10 @@ the full expected SHA-256 hash, and exact byte count. The path passes the same
 DeskCommand path and sensitive-filename rules as existing file operations.
 Archive **contents are not inspected**; the owner must avoid credentials and
 private material. Staging refuses symlink sources, mismatched bytes, unexpected
-modifications during copying, and quota overages. Source bytes are copied via
+modifications during copying, and quota overages. Windows staging now requires an
+explicit owner/SYSTEM/Administrators-only DACL on its private parent before
+copying any bytes. ACL creation or verification failure fails closed. POSIX
+permissions remain owner-only (0700). Source bytes are copied via
 streaming I/O to a private process-owned directory with restrictive permissions
 (on Windows, independently verify inherited filesystem ACLs before production).
 Each staged chunk's SHA-256 is frozen during copying. Reads check it against
@@ -32,10 +35,10 @@ This is a risk-triggered review and production acceptance requirement.
 | Concurrent staged artifacts | 8 |
 | Aggregate disk reservation | 2 GiB |
 | Chunk size | 4 MiB (native MCP acceptance verified), last part may be smaller |
-| Transfer expiration | 15 minutes, swept on subsequent transfer operations |
+| Transfer expiration | 15 minutes, checked on calls and by a 60-second unref'd timer |
 | Existing native resource memory | 24 MiB across at most 3 links |
 | Existing MCP encoded-read rate | 48 MiB per 30 seconds |
-| Native chunk resource link | single-use, 120-second expiry |
+| Native chunk resource link | single-use, 120-second expiry, invalidated immediately on transfer close/expiry |
 
 The transfer has a higher **aggregate** ceiling without increasing instantaneous
 MCP resource memory or encoded-response budgets. This is deliberate. MCP
@@ -56,14 +59,15 @@ verify total byte count and complete SHA-256, then `close_binary_artifact`.
 5. After complete assembly and hash verification, close the stage. A timed-out
    or terminated client must not infer completion from a tool status code.
 
-**Known gaps before production:** No provider/account-specific proof at the
-MCP `resources/read` boundary; staged files are cleaned on explicit close or
-subsequent operation after expiry, but process crashes can leave private
-temporary files pending an owner-controlled cleanup. The Windows/Portal ACL
-boundary and actual host end-to-end assembly must be independently tested.
-Merge/deployment stays HOLD for high-risk shared transport changes without
-review, exact native acceptance, rollback and affected-service classification.
-No Portal restart for this tool change.
+**Remaining authorization gap:** No provider/account-specific proof at the MCP
+`resources/read` boundary. One-time opaque bearer URIs remain sufficient for
+reading an already-issued resource within a transport process. Distinct
+provider-principal tests and server-side authorization are separate required
+security acceptance. The private spool initializes on first use or a bounded unref'd startup timer and reaps only protected, owned-format
+process roots with stale heartbeat older than two hours; legacy temporary
+artifacts are inventoried separately, not silently deleted. Successful close
+revokes any unread chunk resource URIs. This does not imply arbitrary
+ChatGPT-host 512 MB materialization or authorize Portal restart.
 
 **Native transport regression:** A synthetic 8 MiB resource closed the tested Windows
 MCP stdio session; 1 MiB and 4 MiB passed. Keep native resource chunks

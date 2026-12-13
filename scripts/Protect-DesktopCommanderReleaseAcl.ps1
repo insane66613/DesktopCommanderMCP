@@ -1,0 +1,253 @@
+# Windows-only, explicitly approved DACL hardening for DeskCommand production.
+# Default mode inspects without mutation. Apply requires exact deployed hashes
+# and records original SDDL before modifying any ACEs. No Portal restart.
+[CmdletBinding()]
+param(
+    [ValidateSet('Audit','Apply')][string]$Mode = 'Audit',
+    [string]$EvidenceDirectory,
+    [string]$FixtureRoot,
+    [switch]$IncludeFixtureHistory,
+    [switch]$InjectFixtureFailureAfterFirstTarget,
+    [string]$InstallRoot = 'X:\Code\DesktopCommanderMCP',
+    [string]$ReleaseRoot = 'X:\MCP\releases\desktopcommander-pr96-chunked-5a48185f-20261212-b05',
+    [string]$PortalRoot = 'X:\Deployments\SanityCloudPortal',
+    [string]$ExpectedCommit = '5a48185f84a4f36d1bc844afad4f8ac575ee040d',
+    [string]$ExpectedManifestSha256 = 'EAB214EA87685A29B95FD0E924BBF479D970666BF1FE267D8B6E614E4B21B613',
+    [int]$ExpectedCompiledFiles = 318,
+    [string]$ExpectedTrustRevision = 'RCP-20261212-DC-BINARY-5A48185F-V12D',
+    [string]$ExpectedTrustDigest = '01964C61261B70742AB177027473C3975B1D15B1DEDF52066CFA954248C4A43D',
+    [switch]$AcknowledgeOwnerApproval
+)
+$ErrorActionPreference = 'Stop'
+if (-not $IsWindows) { throw 'Windows filesystem DACL hardening requires Windows' }
+if (-not $env:SystemRoot -or -not [IO.Path]::IsPathRooted($env:SystemRoot)) { throw 'Windows system root unavailable' }
+$icaclsExe = Join-Path $env:SystemRoot 'System32/icacls.exe'
+if (-not (Test-Path -LiteralPath $icaclsExe)) { throw 'System icacls.exe missing' }
+$gitExe = 'C:\Program Files\Git\cmd\git.exe'
+if (-not (Test-Path -LiteralPath $gitExe)) { throw 'Protected Git executable missing' }
+if ($Mode -eq 'Apply' -and -not $AcknowledgeOwnerApproval) { throw 'Explicit owner approval flag required' }
+if ($InjectFixtureFailureAfterFirstTarget -and -not $FixtureRoot) { throw 'Fault injection permitted only for a synthetic fixture' }
+if ($Mode -eq 'Apply' -and [string]::IsNullOrWhiteSpace($EvidenceDirectory)) { throw 'EvidenceDirectory required for Apply' }
+$ownerSid = [System.Security.Principal.WindowsIdentity]::GetCurrent().User
+$allowedSids = @($ownerSid.Value, 'S-1-5-18', 'S-1-5-32-544', 'S-1-5-11') | Select-Object -Unique
+# Retain read-only access for other existing consumers without granting Modify.
+# The artifact spool itself is stricter and does not allow Authenticated Users.
+if ($FixtureRoot) {
+    $fixture = [IO.Path]::GetFullPath($FixtureRoot).TrimEnd('\')
+    if (-not $fixture.StartsWith('X:\CodeArchives\', [StringComparison]::OrdinalIgnoreCase)) {
+        throw 'FixtureRoot must be under X:\CodeArchives'
+    }
+    if (-not $fixture.Contains('\acl-')) { throw 'Fixture must be an explicit ACL test directory' }
+    $targets = @($fixture)
+    if ($IncludeFixtureHistory) {
+        $history = Join-Path $fixture '.claude-server-commander'
+        if (-not (Test-Path -LiteralPath (Join-Path $history 'tool-history.jsonl'))) {
+            throw 'Synthetic history fixture missing'
+        }
+        $targets += $history
+    }
+} else {
+    $install = [IO.Path]::GetFullPath($InstallRoot).TrimEnd('\')
+    $release = [IO.Path]::GetFullPath($ReleaseRoot).TrimEnd('\')
+    $portal = [IO.Path]::GetFullPath($PortalRoot).TrimEnd('\')
+    if ($install -ine 'X:\Code\DesktopCommanderMCP' -or
+        -not $release.StartsWith('X:\MCP\releases\desktopcommander-', [StringComparison]::OrdinalIgnoreCase) -or
+        $portal -ine 'X:\Deployments\SanityCloudPortal') {
+        throw 'Protected release roots do not match the approved canonical deployment'
+    }
+    if ((& $gitExe -C $install rev-parse HEAD).Trim() -cne $ExpectedCommit) { throw 'Installed source changed' }
+    if ((& $gitExe -C $install status --porcelain)) { throw 'Protected production source is dirty' }
+    $manifest = Join-Path $release 'manifest.json'
+    if ((Get-FileHash -LiteralPath $manifest -Algorithm SHA256).Hash -ine $ExpectedManifestSha256) {
+        throw 'Release manifest hash mismatch'
+    }
+    # Pin the current deployed verifier/managed-catalog reader against the
+    # independently checked Git-source hashes before executing local scripts.
+    # Trust must not depend only on the writable file being verified.
+    $attestor = Join-Path $portal 'portal-0e49ad0/scripts/Assert-DesktopCommanderReleaseIntegrity.ps1'
+    $reader = Join-Path $portal 'portal-0e49ad0/scripts/Get-PortalManagedCatalog.ps1'
+    if ((Get-FileHash -LiteralPath $attestor).Hash -ne 'AB171CEFC86C2DD06132B8EBEF5360BEF416DB399CC62FF130FD82FFA4F46452' -or
+        (Get-FileHash -LiteralPath $reader).Hash -ne '6DE6A1E907CE22386151A0202BC3728396F7EB8C2358FBA29452DA6EA3987F5C') {
+        throw 'Deployed trust verifier or catalog reader differs from pinned Portal source'
+    }
+    $catalog = & $reader -Kind trust -DeploymentRoot $portal
+    if (-not $catalog.Managed -or $catalog.Revision -cne $ExpectedTrustRevision -or $catalog.Digest -ine $ExpectedTrustDigest) {
+        throw 'Active managed trust revision or digest changed'
+    }
+    # Verify the actual compiled source before protecting its ACLs, not just
+    # the Git HEAD or the release manifest (both can lag a replaced file).
+    $attestation = & $attestor -InstallDir $install -ReleaseRoot 'X:\MCP\releases'
+    if (-not $attestation.Verified -or $attestation.Commit -cne $ExpectedCommit -or $attestation.Files -ne $ExpectedCompiledFiles) {
+        throw 'Exact deployed compiled file attestation failed before ACL mutation'
+    }
+    $history = Join-Path ([Environment]::GetFolderPath('UserProfile')) '.claude-server-commander'
+    if (-not (Test-Path -LiteralPath (Join-Path $history 'tool-history.jsonl'))) {
+        throw 'Expected running DeskCommand tool-history path missing'
+    }
+    $targets = @(
+        $install,
+        $release,
+        $history,
+        (Join-Path $portal 'catalog-history'),
+        (Join-Path $portal '.tool-trust-managed'),
+        (Join-Path $portal 'portal-0e49ad0/scripts/Assert-DesktopCommanderReleaseIntegrity.ps1'),
+        (Join-Path $portal 'portal-0e49ad0/scripts/Get-PortalManagedCatalog.ps1')
+    )
+}
+function Assert-DescendantAcl([string]$root, [bool]$privateHistory) {
+    $trusted = @($ownerSid.Value, 'S-1-5-18', 'S-1-5-32-544')
+    $writeBits = [int][Security.AccessControl.FileSystemRights]::Write -bor
+        [int][Security.AccessControl.FileSystemRights]::Delete -bor
+        [int][Security.AccessControl.FileSystemRights]::DeleteSubdirectoriesAndFiles -bor
+        [int][Security.AccessControl.FileSystemRights]::ChangePermissions -bor
+        [int][Security.AccessControl.FileSystemRights]::TakeOwnership
+    if (-not (Get-Item -LiteralPath $root -Force).PSIsContainer) { return }
+    foreach ($node in (Get-ChildItem -LiteralPath $root -Recurse -Force -ErrorAction Stop)) {
+        if (($node.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) {
+            throw "Reparse-point descendant cannot be attested: $($node.FullName)"
+        }
+        foreach ($ace in (Get-Acl -LiteralPath $node.FullName -ErrorAction Stop).Access) {
+            if ($ace.AccessControlType -ne [Security.AccessControl.AccessControlType]::Allow) { continue }
+            try { $sid = $ace.IdentityReference.Translate([Security.Principal.SecurityIdentifier]).Value }
+            catch { throw "Unresolvable descendant principal: $($node.FullName)" }
+            if ($privateHistory -and $sid -notin $trusted) {
+                throw "Untrusted principal retains history access: $($node.FullName)"
+            }
+            if ($sid -notin $trusted -and (([int]$ace.FileSystemRights -band $writeBits) -ne 0)) {
+                throw "Untrusted principal retains descendant write capability: $($node.FullName)"
+            }
+        }
+    }
+}
+$prior = [ordered]@{}
+foreach ($target in $targets) {
+    if (-not (Test-Path -LiteralPath $target)) { throw "Missing protected target: $target" }
+    $metadata = Get-Item -LiteralPath $target -Force
+    if (($metadata.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) {
+        throw "Unexpected reparse-point ACL target: $target"
+    }
+    $prior[$target] = (Get-Acl -LiteralPath $target).Sddl
+}
+if ($Mode -eq 'Audit') {
+    foreach ($target in $targets) {
+        $acl = Get-Acl -LiteralPath $target
+        $aces = @($acl.Access | ForEach-Object {
+            [pscustomobject]@{ Principal=$_.IdentityReference.Value; Rights=$_.FileSystemRights.ToString(); IsInherited=$_.IsInherited }
+        })
+        [pscustomobject]@{ Path=$target; Owner=$acl.Owner; Protected=$acl.AreAccessRulesProtected; Aces=$aces }
+    }
+    return
+}
+$evidence = [IO.Path]::GetFullPath($EvidenceDirectory)
+if (-not $evidence.StartsWith('X:\CodeArchives\', [StringComparison]::OrdinalIgnoreCase)) { throw 'Evidence must be under X:\CodeArchives' }
+if (Test-Path -LiteralPath $evidence) { throw 'Evidence path already exists; no overwrite' }
+$parent = Split-Path -Parent $evidence
+if (-not (Test-Path -LiteralPath $parent)) { throw 'Evidence parent missing' }
+[void](New-Item -ItemType Directory -Path $evidence)
+# Original access descriptors are security-sensitive rollback evidence. Never
+# place them in a directory inherited writable by Authenticated Users.
+& $icaclsExe $evidence /inheritance:r | Out-Null
+if ($LASTEXITCODE -ne 0) { throw 'Cannot protect ACL rollback evidence' }
+& $icaclsExe $evidence /grant:r ('*' + $ownerSid.Value + ':(OI)(CI)(F)') '*S-1-5-18:(OI)(CI)(F)' '*S-1-5-32-544:(OI)(CI)(F)' | Out-Null
+if ($LASTEXITCODE -ne 0) { throw 'Cannot grant owner access to ACL evidence' }
+$securedEvidence = (Get-Acl -LiteralPath $evidence)
+if (-not $securedEvidence.AreAccessRulesProtected -or @($securedEvidence.Access).Count -ne 3) { throw 'Evidence ACL readback failed' }
+$receipt = Join-Path $evidence 'previous-sddl.json'
+@{ source = $ExpectedCommit; targets = $prior; utc = [DateTimeOffset]::UtcNow.ToString('o') } |
+    ConvertTo-Json -Depth 10 | Set-Content -LiteralPath $receipt -Encoding utf8 -NoNewline
+$changed = @()
+try {
+    foreach ($target in $targets) {
+        $existing = Get-Acl -LiteralPath $target
+        $existing.SetAccessRuleProtection($true, $false)
+        foreach ($oldRule in @($existing.Access)) { [void]$existing.RemoveAccessRuleSpecific($oldRule) }
+        $isDir = (Get-Item -LiteralPath $target).PSIsContainer
+        $flags = if ($isDir) { [Security.AccessControl.InheritanceFlags]'ContainerInherit, ObjectInherit' } else { [Security.AccessControl.InheritanceFlags]::None }
+        $targetAllowedSids = if ($history -and $target -ieq $history) {
+            @($allowedSids | Where-Object { $_ -ne 'S-1-5-11' })
+        } else { $allowedSids }
+        foreach ($sid in $targetAllowedSids) {
+            $identity = [Security.Principal.SecurityIdentifier]::new($sid)
+            $rights = if ($sid -eq 'S-1-5-11') {
+                [Security.AccessControl.FileSystemRights]::ReadAndExecute
+            } else { [Security.AccessControl.FileSystemRights]::FullControl }
+            $rule = [Security.AccessControl.FileSystemAccessRule]::new(
+                $identity, $rights,
+                $flags, [Security.AccessControl.PropagationFlags]::None,
+                [Security.AccessControl.AccessControlType]::Allow)
+            $existing.AddAccessRule($rule)
+        }
+        Set-Acl -LiteralPath $target -AclObject $existing
+        $changed += $target
+        if ($InjectFixtureFailureAfterFirstTarget -and $changed.Count -eq 1) { throw 'Injected synthetic ACL failure' }
+        $readback = Get-Acl -LiteralPath $target
+        if (-not $readback.AreAccessRulesProtected) { throw "Inherited ACEs persisted: $target" }
+        $identities = @($readback.Access | ForEach-Object {
+            $_.IdentityReference.Translate([Security.Principal.SecurityIdentifier]).Value
+        } | Select-Object -Unique)
+        if ($identities.Count -ne @($targetAllowedSids).Count) { throw "Unexpected principal count: $target" }
+        foreach ($identity in $identities) {
+            if ($identity -notin $targetAllowedSids) { throw "Unexpected principal $identity on $target" }
+        }
+        foreach ($rule in $readback.Access) {
+            if ($rule.IdentityReference.Translate([Security.Principal.SecurityIdentifier]).Value -eq 'S-1-5-11') {
+                $unsafe = [int]$rule.FileSystemRights -band [int]([Security.AccessControl.FileSystemRights]::Modify)
+                if ($unsafe -eq [int]([Security.AccessControl.FileSystemRights]::Modify)) {
+                    throw "Authenticated Users retain Modify on $target"
+                }
+            }
+        }
+    }
+    if (-not $FixtureRoot) {
+        # Parent-directory DACL success is insufficient if existing descendants
+        # retain separately explicit broad Modify rights. Probe actual code,
+        # dependency, manifest and trust-history children after propagation.
+        $probes = @(
+            (Join-Path $install 'dist/index.js'),
+            (Join-Path $install 'node_modules/cross-spawn/package.json'),
+            (Join-Path $history 'tool-history.jsonl'),
+            (Join-Path $release 'dist-stage/index.js'),
+            (Join-Path $release 'manifest.json'),
+            (Join-Path $portal 'catalog-history/trust-RCP-20261212-DC-BINARY-5A48185F-V12D.json')
+        )
+        foreach ($probe in $probes) {
+            if (-not (Test-Path -LiteralPath $probe)) { throw "Missing descendant ACL proof: $probe" }
+            foreach ($ace in (Get-Acl -LiteralPath $probe).Access) {
+                if ($ace.AccessControlType -ne [Security.AccessControl.AccessControlType]::Allow) { continue }
+                $who = $ace.IdentityReference.Translate([Security.Principal.SecurityIdentifier]).Value
+                if ($probe -ieq (Join-Path $history 'tool-history.jsonl')) {
+                    if ($who -notin @($ownerSid.Value, 'S-1-5-18', 'S-1-5-32-544')) {
+                        throw "Untrusted principal can read tool history: $probe"
+                    }
+                    continue
+                }
+                if ($who -ne 'S-1-5-11') { continue }
+                $unsafe = [int]$ace.FileSystemRights -band [int][Security.AccessControl.FileSystemRights]::Modify
+                if ($unsafe -eq [int][Security.AccessControl.FileSystemRights]::Modify) {
+                    throw "Authenticated Users retain descendant Modify permission: $probe"
+                }
+            }
+        }
+        $attestationAfter = & (Join-Path $portal 'portal-0e49ad0/scripts/Assert-DesktopCommanderReleaseIntegrity.ps1') -InstallDir $install -ReleaseRoot 'X:\MCP\releases'
+        if (-not $attestationAfter.Verified -or $attestationAfter.Commit -cne $ExpectedCommit -or $attestationAfter.Files -ne $ExpectedCompiledFiles) {
+            throw 'Compiled files failed verification after ACL hardening'
+        }
+    }
+    # Exact root ACLs do not erase separately explicit descendant ACEs.
+    # Fail and restore on any retained non-owner write, not just the six probes.
+    foreach ($target in $targets) {
+        Assert-DescendantAcl -root $target -privateHistory ([bool]($history -and $target -ieq $history))
+    }
+} catch {
+    $originalError = $_
+    foreach ($target in $changed) {
+        try { $restore = Get-Acl -LiteralPath $target; $restore.SetSecurityDescriptorSddlForm($prior[$target]); Set-Acl -LiteralPath $target -AclObject $restore }
+        catch { Write-Warning "ACL rollback unsuccessful for $target" }
+    }
+    throw $originalError
+}
+$after = [ordered]@{}
+foreach ($target in $targets) { $after[$target] = (Get-Acl -LiteralPath $target).Sddl }
+$result = [ordered]@{ Source=$ExpectedCommit; Targets=$targets; RestorableOriginalSddlSha256=(Get-FileHash -LiteralPath $receipt).Hash; SecureAclReadback=$true; Before=$prior; After=$after; Utc=[DateTimeOffset]::UtcNow.ToString('o') }
+$result | ConvertTo-Json -Depth 12 | Set-Content -LiteralPath (Join-Path $evidence 'acl-harden-result.json') -Encoding utf8 -NoNewline
+$result | Select-Object Source,Targets,RestorableOriginalSddlSha256,SecureAclReadback,Utc
