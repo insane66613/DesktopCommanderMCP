@@ -194,39 +194,28 @@ function Assert-DescendantAcl([string]$root, [bool]$privateHistory) {
         if (($node.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) {
             throw "Reparse-point descendant cannot be attested: $($node.FullName)"
         }
+        # Enumerate the authoritative raw DACL once. Windows Get-Acl's
+        # NTAccount reverse-lookup can fail for ordinary built-in AppContainer
+        # principals or raw archived SIDs. Comparing individual raw ACEs by
+        # their actual numeric SecurityIdentifier and AccessMask eliminates
+        # display-name spoofing and descriptor-wide unrelated-ACE matching.
         $nodeAcl = Get-Acl -LiteralPath $node.FullName -ErrorAction Stop
-        foreach ($ace in $nodeAcl.Access) {
-            if ($ace.AccessControlType -ne [Security.AccessControl.AccessControlType]::Allow) { continue }
-            # An ACL may contain a legitimate raw (currently unresolvable)
-            # Windows SID, e.g. an archived AppContainer capability. The
-            # numeric SID itself is authoritative and MUST still be checked
-            # against the same private-history / write-capability barriers.
-            # Only a named NTAccount that cannot be converted to a SID is
-            # unidentifiable and must fail closed.
-            if ($ace.IdentityReference -is [Security.Principal.SecurityIdentifier]) {
-                $sid = $ace.IdentityReference.Value
-            } else {
-                try { $sid = $ace.IdentityReference.Translate([Security.Principal.SecurityIdentifier]).Value }
-                catch {
-                    # Archived Windows cache security descriptors can expose
-                    # the *well-known* ALL APPLICATION PACKAGES SID as an
-                    # NTAccount whose reverse translation fails on this host.
-                    # Accept only its exact built-in account label, exact
-                    # Read/Synchronize ACE and its immutable numeric SID in
-                    # the SAME captured Windows SDDL; never treat it as
-                    # trusted, and never permit a write or private-history read.
-                    $name = $ace.IdentityReference.Value
-                    $wellKnown = [Security.Principal.SecurityIdentifier]::new(
-                        [Security.Principal.WellKnownSidType]::WinBuiltinAnyPackageSid, $null)
-                    if ($name -cne 'APPLICATION PACKAGE AUTHORITY\ALL APPLICATION PACKAGES' -or
-                        $wellKnown.Value -cne 'S-1-15-2-1' -or
-                        $ace.FileSystemRights -ne [Security.AccessControl.FileSystemRights]'Read, Synchronize' -or
-                        $nodeAcl.Sddl -cnotmatch '\(A;;FR;;;AC\)') {
-                        throw "Unresolvable descendant principal: $($node.FullName)"
-                    }
-                    $sid = $wellKnown.Value
-                }
+        $descriptor = [Security.AccessControl.RawSecurityDescriptor]::new(
+            $nodeAcl.GetSecurityDescriptorBinaryForm(), 0)
+        $dacl = $descriptor.DiscretionaryAcl
+        if ($null -eq $dacl) { throw "Unrestricted or missing raw DACL: $($node.FullName)" }
+        foreach ($ace in $dacl) {
+            # An unknown/object/callback ACE might hide conditional grants.
+            # Windows files in the admitted release use ordinary CommonAce.
+            if ($ace -isnot [Security.AccessControl.CommonAce] -or $ace.IsCallback) {
+                throw "Unsupported raw descendant ACE: $($node.FullName)"
             }
+            if ($ace.AceQualifier -eq [Security.AccessControl.AceQualifier]::AccessDenied) { continue }
+            if ($ace.AceQualifier -ne [Security.AccessControl.AceQualifier]::AccessAllowed) {
+                throw "Unsupported raw descendant ACE qualifier: $($node.FullName)"
+            }
+            $sid = $ace.SecurityIdentifier.Value
+            $mask = [int]$ace.AccessMask
             if ($privateHistory -and $sid -notin $trusted) {
                 # Path-component boundary prevents a lookalike sibling such as
                 # chrome-win64-malicious from qualifying for read-only access.
@@ -238,12 +227,12 @@ function Assert-DescendantAcl([string]$root, [bool]$privateHistory) {
                         [StringComparison]::OrdinalIgnoreCase)
                 $safeChromeRead = $underChromeBinary -and
                     $sid -in $chromeReadSids -and
-                    $ace.FileSystemRights -eq $chromeExactRead
+                    $mask -eq [int]$chromeExactRead
                 if (-not $safeChromeRead) {
                     throw "Untrusted principal retains history access: $($node.FullName)"
                 }
             }
-            if ($sid -notin $trusted -and (([int]$ace.FileSystemRights -band $writeBits) -ne 0)) {
+            if ($sid -notin $trusted -and (($mask -band $writeBits) -ne 0)) {
                 throw "Untrusted principal retains descendant write capability: $($node.FullName)"
             }
         }

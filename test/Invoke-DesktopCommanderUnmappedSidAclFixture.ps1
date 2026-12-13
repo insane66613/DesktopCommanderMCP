@@ -77,9 +77,53 @@ $sid=$appSid
 Assert-FailClosed -target $appCache -rights ([Security.AccessControl.FileSystemRights]::Modify) -needle 'descendant write capability|Unresolvable descendant principal'
 Assert-FailClosed -target $log -rights ([Security.AccessControl.FileSystemRights]'Read, Synchronize') -needle 'history access' -PrivateHistory
 $sid=$rawSid
-& $guard -Mode Audit -FixtureRoot $root|Out-Null
+# A valid AC read marker cannot launder a SECOND, unrelated raw SID's
+# Modify ACE on the SAME object into any form of privileged identity.
+Assert-FailClosed -target $appCache -rights ([Security.AccessControl.FileSystemRights]::Modify) -needle 'descendant write capability'
+# Reverse ACE insertion order (untrusted Modify first, legitimate AC marker
+# second); evaluation must remain bound to the actual raw ACE, not the
+# DACL-wide existence of an AC display marker.
+$reordered=Join-Path $root 'reordered-ace-cache.db'
+Set-Content $reordered -Value 'synthetic nonsecret reordered ACL'
+$reorderOriginal=(Get-Acl $reordered).Sddl
+$sid=$rawSid
+AddRawSidRule $reordered ([Security.AccessControl.FileSystemRights]::Modify)
+$sid=$appSid
+AddRawSidRule $reordered ([Security.AccessControl.FileSystemRights]'Read, Synchronize')
+$reorderedModified=(Get-Acl $reordered).Sddl
+$reorderFailure=''
+try { & $guard -Mode Audit -FixtureRoot $root|Out-Null }
+catch { $reorderFailure=$_.Exception.Message }
+if($reorderFailure -notmatch 'descendant write capability' -or
+   (Get-Acl $reordered).Sddl -ne $reorderedModified) {
+    throw ('Reordered decoy ACE not independently rejected: '+$reorderFailure)
+}
+$restore=Get-Acl $reordered
+$restore.SetSecurityDescriptorSddlForm($reorderOriginal)
+Set-Acl $reordered $restore
+if((Get-Acl $reordered).Sddl -ne $reorderOriginal){throw 'Reordered ACE restore failed'}
+# Both an AC marker and an unrelated raw SID inside private tool history
+# are forbidden regardless of their order or whether they are read-only.
+$privateOriginal=(Get-Acl $log).Sddl
+$sid=$appSid
+AddRawSidRule $log ([Security.AccessControl.FileSystemRights]'Read, Synchronize')
+$sid=$rawSid
+AddRawSidRule $log ([Security.AccessControl.FileSystemRights]'Read, Synchronize')
+$privateModified=(Get-Acl $log).Sddl
+$privateFailure=''
+try { & $guard -Mode Audit -FixtureRoot $root -IncludeFixtureHistory|Out-Null }
+catch { $privateFailure=$_.Exception.Message }
+if($privateFailure -notmatch 'history access' -or
+   (Get-Acl $log).Sddl -ne $privateModified){throw 'Composite private-history DACL not rejected'}
+$restore=Get-Acl $log
+$restore.SetSecurityDescriptorSddlForm($privateOriginal)
+Set-Acl $log $restore
+if((Get-Acl $log).Sddl -ne $privateOriginal){throw 'Private composite ACE restore failed'}
+& $guard -Mode Audit -FixtureRoot $root -IncludeFixtureHistory|Out-Null
 if((Get-Acl $sample).Sddl -ne $original){throw 'Synthetic read-only raw SID rule changed'}
 [pscustomobject]@{Status='PASS';ReadOnlyRawSidAccepted=$true;RawSidModifyRejected=$true;
  ReadOnlyWellKnownAppSidAccepted=$true;WellKnownAppSidWriteRejected=$true;
+ DecoyMarkerDoesNotBindOtherSid=$true;ReorderedAceInvariant=$true;
+ PrivateCompositeSidReadRejected=$true;
  WellKnownAppPrivateHistoryReadRejected=$true;PrivateHistoryReadRejected=$true;
  AuditPreservedSddl=$true;Fixture=$root}|ConvertTo-Json -Compress
