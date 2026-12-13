@@ -232,6 +232,14 @@ function Assert-DescendantAcl([string]$root, [bool]$privateHistory) {
                     throw "Untrusted principal retains history access: $($node.FullName)"
                 }
             }
+            # The raw ACE mask has NOT been passed through Windows MapGenericMask
+            # for file objects. Reject all untrusted generic rights explicitly
+            # rather than incorrectly assuming a specific-rights bitwise
+            # check accounts for GENERIC_ALL/WRITE/READ/EXECUTE (bits 31..28).
+            # Read-only generic ACEs are conservative HOLD until mapped.
+            if ($sid -notin $trusted -and (($mask -band 0xF0000000) -ne 0)) {
+                throw "Untrusted principal retains descendant write capability (unmapped generic mask): $($node.FullName)"
+            }
             if ($sid -notin $trusted -and (($mask -band $writeBits) -ne 0)) {
                 throw "Untrusted principal retains descendant write capability: $($node.FullName)"
             }

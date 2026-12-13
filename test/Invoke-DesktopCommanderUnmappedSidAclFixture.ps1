@@ -121,9 +121,84 @@ Set-Acl $log $restore
 if((Get-Acl $log).Sddl -ne $privateOriginal){throw 'Private composite ACE restore failed'}
 & $guard -Mode Audit -FixtureRoot $root -IncludeFixtureHistory|Out-Null
 if((Get-Acl $sample).Sddl -ne $original){throw 'Synthetic read-only raw SID rule changed'}
+# In-memory genuine raw CommonAce fixtures exercise the ACTUAL production
+# scanner function, without relying on Windows Set-Acl (which maps GENERIC_*
+# into specific file rights before storing them on disk).
+$genericFile=Join-Path $root 'in-memory-generic-mask.db'
+Set-Content $genericFile -Value 'synthetic in-memory-only ACL test'
+$genericOriginal=(Microsoft.PowerShell.Security\Get-Acl -LiteralPath $genericFile).Sddl
+$parserTokens=$null;$parserErrors=$null
+$guardAst=[Management.Automation.Language.Parser]::ParseFile($guard,[ref]$parserTokens,[ref]$parserErrors)
+if($parserErrors.Count){throw 'Production ACL source failed fixture parser'}
+$definitions=@($guardAst.FindAll({
+    param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and
+        $n.Name -ceq 'Assert-DescendantAcl'
+},$true))
+if($definitions.Count -ne 1){throw 'Unique production raw ACL scanner function missing'}
+# Evaluate the exact source function body, not a duplicate permission predicate.
+Invoke-Expression $definitions[0].Extent.Text
+$ownerSid=[Security.Principal.WindowsIdentity]::GetCurrent().User
+$script:genericFile=$genericFile
+$script:inMemoryAcl=$null
+function Get-Acl {
+    [CmdletBinding()]param([string]$LiteralPath)
+    if($LiteralPath -ieq $script:genericFile){return $script:inMemoryAcl}
+    return Microsoft.PowerShell.Security\Get-Acl -LiteralPath $LiteralPath -ErrorAction Stop
+}
+function Test-GenuineGenericMask([int]$mask,[bool]$genericFirst,[bool]$expectReject) {
+    $fsAcl=Microsoft.PowerShell.Security\Get-Acl -LiteralPath $script:genericFile
+    $raw=[Security.AccessControl.RawSecurityDescriptor]::new(
+        $fsAcl.GetSecurityDescriptorBinaryForm(),0)
+    $rawApp=[Security.AccessControl.CommonAce]::new(
+        [Security.AccessControl.AceFlags]::None,
+        [Security.AccessControl.AceQualifier]::AccessAllowed,
+        [int][Security.AccessControl.FileSystemRights]'Read, Synchronize',
+        $appSid,$false,$null)
+    $rawUntrusted=[Security.AccessControl.CommonAce]::new(
+        [Security.AccessControl.AceFlags]::None,
+        [Security.AccessControl.AceQualifier]::AccessAllowed,
+        $mask,$rawSid,$false,$null)
+    if($genericFirst){
+        $raw.DiscretionaryAcl.InsertAce(0,$rawApp)
+        $raw.DiscretionaryAcl.InsertAce(0,$rawUntrusted)
+    }else{
+        $raw.DiscretionaryAcl.InsertAce(0,$rawUntrusted)
+        $raw.DiscretionaryAcl.InsertAce(0,$rawApp)
+    }
+    $bytes=[byte[]]::new($raw.BinaryLength)
+    $raw.GetBinaryForm($bytes,0)
+    $fsAcl.SetSecurityDescriptorBinaryForm($bytes)
+    $script:inMemoryAcl=$fsAcl
+    $actualRaw=[Security.AccessControl.RawSecurityDescriptor]::new(
+        $fsAcl.GetSecurityDescriptorBinaryForm(),0)
+    if(-not @($actualRaw.DiscretionaryAcl|Where-Object {
+        $_.SecurityIdentifier.Value -eq $rawSid.Value -and $_.AccessMask -eq $mask
+    }).Count){throw 'Real raw ACE fixture lost its original mask'}
+    $thrown=''
+    try{Assert-DescendantAcl -root $script:genericFile -privateHistory $false}
+    catch{$thrown=$_.Exception.Message}
+    if($expectReject -and $thrown -notmatch 'unmapped generic mask'){
+        throw ('Raw CommonAce GENERIC_* bypass or wrong failure: '+$mask+' '+$thrown)
+    }
+    if(-not $expectReject -and $thrown){
+        throw ('Raw CommonAce file-specific read-only rejected: '+$thrown)
+    }
+    if((Microsoft.PowerShell.Security\Get-Acl -LiteralPath $script:genericFile).Sddl -ne $genericOriginal){
+        throw 'In-memory raw ACE fixture mutated physical ACL'
+    }
+}
+foreach($mask in @([int]0x40000000,[int]0x10000000,[int]0x80000000,[int]0x20000000)){
+    Test-GenuineGenericMask -mask $mask -genericFirst $true -expectReject $true
+    Test-GenuineGenericMask -mask $mask -genericFirst $false -expectReject $true
+}
+Test-GenuineGenericMask -mask ([int][Security.AccessControl.FileSystemRights]'Read, Synchronize') -genericFirst $true -expectReject $false
+Remove-Item Function:\Get-Acl -ErrorAction SilentlyContinue
+Remove-Item Function:\Test-GenuineGenericMask -ErrorAction SilentlyContinue
 [pscustomobject]@{Status='PASS';ReadOnlyRawSidAccepted=$true;RawSidModifyRejected=$true;
  ReadOnlyWellKnownAppSidAccepted=$true;WellKnownAppSidWriteRejected=$true;
  DecoyMarkerDoesNotBindOtherSid=$true;ReorderedAceInvariant=$true;
+ GenericUntrustedMasksRejected=$true;GenericMaskAceOrderIndependent=$true;
+ ActualProductionScannerFunctionExercised=$true;InMemoryNoFsMutation=$true;
  PrivateCompositeSidReadRejected=$true;
  WellKnownAppPrivateHistoryReadRejected=$true;PrivateHistoryReadRejected=$true;
  AuditPreservedSddl=$true;Fixture=$root}|ConvertTo-Json -Compress
