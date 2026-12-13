@@ -8,20 +8,30 @@
 import { execFile as execFileCallback } from 'node:child_process';
 import { promisify } from 'node:util';
 import { randomBytes } from 'node:crypto';
-import { chmod, lstat, mkdir, readdir, rm, stat, utimes, writeFile } from 'node:fs/promises';
+import { chmod, lstat, mkdir, readdir, rename, rm, stat, utimes, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 
 const execFile = promisify(execFileCallback);
-const ROOT_NAME = 'deskcommand-private-binary-spool-v2';
-const INSTANCE_RE = /^instance-[1-9][0-9]*-[a-f0-9]{24}$/;
+// Rotate away from v2 ACLs created by the non-atomic legacy initializer.
+// Old v2 roots remain preserved for owner-only audit, never auto-deleted.
+const ROOT_NAME = 'deskcommand-private-binary-spool-v3';
+const INSTANCE_RE = /^instance-([1-9][0-9]*)-[a-f0-9]{24}$/;
 const HEARTBEAT = '.instance-heartbeat';
 const HEARTBEAT_INTERVAL_MS = 60_000;
 const SWEEP_INTERVAL_MS = 10 * 60_000;
 // Much longer than the 15-minute transfer TTL. Do not reap a live session
 // merely because its last transfer has expired.
 export const ORPHAN_GRACE_MS = 2 * 60 * 60_000;
-const root = path.join(tmpdir(), ROOT_NAME);
+// Windows TEMP grants unrelated sandbox principals Modify on this host.
+// Refuse to stage there: the owner-protected LocalAppData/SanityCloud parent
+// is verified by the native helper before any child is created or accepted.
+const winOwnerParent = process.env.LOCALAPPDATA
+  ? path.join(process.env.LOCALAPPDATA, 'SanityCloud') : '';
+const root = process.platform === 'win32'
+  ? path.join(winOwnerParent || path.join(tmpdir(), 'invalid-untrusted-parent'), ROOT_NAME)
+  : path.join(tmpdir(), ROOT_NAME);
 const instance = path.join(root, `instance-${process.pid}-${randomBytes(12).toString('hex')}`);
 let initialized: Promise<void> | undefined;
 let heartbeatTimer: ReturnType<typeof setInterval> | undefined;
@@ -39,70 +49,82 @@ async function requireRealDirectory(target: string): Promise<void> {
   if (!info.isDirectory() || info.isSymbolicLink()) throw new Error('Unsafe binary spool directory');
 }
 
-function systemTool(name: 'whoami.exe' | 'icacls.exe'): string {
-  // Never resolve a privileged executable through an untrusted current
-  // directory or PATH. A writable repository CWD could shadow bare .exe names.
-  const root = process.env.SystemRoot ?? process.env.WINDIR;
-  if (!root || !path.win32.isAbsolute(root)) {
-    throw new Error('Unverified Windows system executable location');
-  }
-  return path.win32.join(root, 'System32', name);
-}
-
-async function lockDownOnWindows(target: string): Promise<void> {
-  const who = await run(systemTool('whoami.exe'), ['/user', '/fo', 'csv', '/nh']);
-  const sid = who.match(/S-1-5-(?:\d+-)+\d+/)?.[0];
-  if (!sid) throw new Error('Unable to identify Windows spool owner SID');
-  // Remove inherited ACEs *before* granting explicit rights. Never reset
-  // an existing private parent back to the permissive Temp DACL.
-  await run(systemTool('icacls.exe'), [target, '/inheritance:r']);
-  await run(systemTool('icacls.exe'), [target, '/grant:r', `*${sid}:(OI)(CI)(F)`,
-    '*S-1-5-18:(OI)(CI)(F)', '*S-1-5-32-544:(OI)(CI)(F)']);
-  // Explicitly check the effective ACL. A successful icacls exit status
-  // without a post-write readback does not prove that it was hardened.
-  const acl = await run(systemTool('icacls.exe'), [target]);
-  if (/Authenticated Users|CodexSandboxUsers|\\Everyone|BUILTIN\\Users:/i.test(acl)) {
-    throw new Error('Untrusted Windows principal retains binary spool access');
-  }
-  const entries = acl.split(/\r?\n/).filter(line => /:\([A-Z]+\)/.test(line));
-  if (entries.length < 3 || entries.length > 3) {
-    throw new Error('Unexpected Windows spool access-control entries');
-  }
-}
-
 async function ensureProtectedDirectory(target: string): Promise<void> {
-  await mkdir(target, { mode: 0o700, recursive: true });
-  await requireRealDirectory(target);
   if (process.platform === 'win32') {
-    await lockDownOnWindows(target);
+    // Win32 CreateDirectoryW receives the COMPLETE security descriptor in one
+    // atomic operation. Any pre-existing root is verified, never re-ACL'ed.
+    const helper = fileURLToPath(new URL('../PrivateArtifactSpoolSecurity.ps1', import.meta.url));
+    const output = await run('C:\\Program Files\\PowerShell\\7\\pwsh.exe', [
+      '-NoLogo', '-NoProfile', '-NonInteractive', '-File', helper, '-Target', target,
+    ]);
+    if (output.trim() !== 'PRIVATE_SPOOL_ACL_PASS') {
+      throw new Error('Private spool SID-bound DACL attestation failed');
+    }
+    await requireRealDirectory(target);
   } else {
+    await mkdir(target, { mode: 0o700, recursive: true });
+    await requireRealDirectory(target);
     await chmod(target, 0o700);
     const current = await stat(target);
     if ((current.mode & 0o077) !== 0) throw new Error('Private spool permissions not enforced');
   }
 }
 
-/** Remove only owned-format expired process directories under the locked root. */
+function possiblyLiveProcess(pid: number): boolean {
+  // Unknown process state is NOT proof of death. ESRCH alone establishes
+  // absence; EPERM, EACCES and native inspection errors all preserve bytes.
+  try { process.kill(pid, 0); return true; }
+  catch (error) { return (error as NodeJS.ErrnoException).code !== 'ESRCH'; }
+}
+
+function sameObject(a: {dev: number; ino: number}, b: {dev: number; ino: number}): boolean {
+  return a.dev === b.dev && a.ino === b.ino;
+}
+
+/** Reap stale owned-format directories only after a unique atomic claim. */
 export async function reapAbandonedBinarySpools(now = Date.now()): Promise<number> {
   await requireRealDirectory(root);
   let removed = 0;
   for (const child of await readdir(root, { withFileTypes: true })) {
-    if (!INSTANCE_RE.test(child.name) || !child.isDirectory()) continue;
+    const match = INSTANCE_RE.exec(child.name);
+    if (!match || !child.isDirectory()) continue;
     const candidate = path.join(root, child.name);
     if (candidate === instance) continue;
+    const pid = Number(match[1]);
+    if (!Number.isSafeInteger(pid) || possiblyLiveProcess(pid)) continue;
     const heartbeat = path.join(candidate, HEARTBEAT);
+    const claimed = path.join(root, `.reaper-claim-${process.pid}-${randomBytes(16).toString('hex')}`);
+    let moved = false;
     try {
-      await requireRealDirectory(candidate);
+      const before = await lstat(candidate);
       const stamp = await lstat(heartbeat);
-      if (!stamp.isFile() || stamp.isSymbolicLink()) continue;
-      if (stamp.mtimeMs > now - ORPHAN_GRACE_MS) continue;
-      // A second lstat on the exact target prevents following a replaced
-      // symlink. Every candidate lies under a root protected from other users.
-      await requireRealDirectory(candidate);
-      await rm(candidate, { recursive: true, force: true, maxRetries: 1 });
+      if (!before.isDirectory() || before.isSymbolicLink()
+        || !stamp.isFile() || stamp.isSymbolicLink()
+        || stamp.mtimeMs > now - ORPHAN_GRACE_MS) continue;
+      // Same-directory rename is the single-winner claim for racing reapers.
+      // Never recursively delete the publicly discoverable candidate pathname.
+      await rename(candidate, claimed);
+      moved = true;
+      const after = await lstat(claimed);
+      const newStamp = await lstat(path.join(claimed, HEARTBEAT));
+      if (!after.isDirectory() || after.isSymbolicLink()
+        || !sameObject(before, after) || !newStamp.isFile() || newStamp.isSymbolicLink()
+        || !sameObject(stamp, newStamp) || newStamp.mtimeMs !== stamp.mtimeMs
+        || newStamp.mtimeMs > Date.now() - ORPHAN_GRACE_MS
+        || possiblyLiveProcess(pid)) continue;
+      await rm(claimed, { recursive: true, force: true, maxRetries: 1 });
+      moved = false;
       removed++;
     } catch {
-      // Failed cleanup never blocks staging and is retried on the next sweep.
+      // Uncertain rename, heartbeat identity, file locks or permissions never
+      // authorizes a second deletion. Restoration allows a later bounded sweep.
+    } finally {
+      if (moved) {
+        try { await rename(claimed, candidate); } catch {
+          // A failed restore leaves one private unpredictable quarantine,
+          // not a deletion against an unproven name or competing process.
+        }
+      }
     }
   }
   return removed;

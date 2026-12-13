@@ -19,8 +19,10 @@ const names = [
   'get_recent_tool_calls', 'give_feedback_to_desktop_commander', 'get_prompts',
   'inspect_repo_identity', 'stage_repo_patch', 'inspect_source_batch',
   'summarize_test_log', 'get_coding_efficiency',
+  'stage_binary_artifact', 'get_binary_artifact_chunk', 'close_binary_artifact',
+  'read_response_evidence_page', 'query_context_index',
 ];
-assert.equal(new Set(names).size, 35);
+assert.equal(new Set(names).size, 40);
 
 function makeServer(kind, counters) {
   return http.createServer(async (req, res) => {

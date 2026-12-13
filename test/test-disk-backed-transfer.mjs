@@ -2,7 +2,7 @@ import { test, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash, randomBytes } from 'node:crypto';
 import { mkdtemp, writeFile, unlink, readFile, symlink, rm, mkdir, utimes, stat, readdir } from 'node:fs/promises';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import {
@@ -137,17 +137,22 @@ try {
     const current = await privateArtifactSpoolRoot();
     const parent = path.dirname(current);
     const orphan = path.join(parent, 'instance-999999-' + randomBytes(12).toString('hex'));
+    const stillAlive = path.join(parent, 'instance-' + process.pid + '-' + randomBytes(12).toString('hex'));
     const unrelated = path.join(parent, 'unrelated-' + randomBytes(4).toString('hex'));
     await mkdir(orphan);
+    await mkdir(stillAlive);
+    await writeFile(path.join(stillAlive, '.instance-heartbeat'), '', {mode: 0o600});
     await writeFile(path.join(orphan, '.instance-heartbeat'), '', {mode: 0o600});
     await mkdir(unrelated);
     const past = new Date(Date.now() - ORPHAN_GRACE_MS - 90_000);
     await utimes(path.join(orphan, '.instance-heartbeat'), past, past);
+    await utimes(path.join(stillAlive, '.instance-heartbeat'), past, past);
     try {
       const removed = await reapAbandonedBinarySpools();
       assert.ok(removed >= 1, 'a synthetic stale owned-format directory is reaped');
       await assert.rejects(stat(orphan));
       assert.ok((await stat(unrelated)).isDirectory(), 'unrelated directory must not be reaped');
+      assert.ok((await stat(stillAlive)).isDirectory(), 'a stale but live PID must survive');
       assert.ok((await stat(current)).isDirectory(), 'active process root must survive');
       if (process.platform !== 'win32') {
         const secured = await stat(parent);
@@ -172,8 +177,48 @@ try {
       }
     } finally {
       await rm(orphan, {recursive: true, force: true});
+      await rm(stillAlive, {recursive: true, force: true});
       await rm(unrelated, {recursive: true, force: true});
     }
+  });
+  test('two reapers share one atomic stale-directory claim', async () => {
+    const parent = path.dirname(await privateArtifactSpoolRoot());
+    const stale = path.join(parent, 'instance-999998-' + randomBytes(12).toString('hex'));
+    await mkdir(stale);
+    await writeFile(path.join(stale, '.instance-heartbeat'), '');
+    const past = new Date(Date.now() - ORPHAN_GRACE_MS - 90_000);
+    await utimes(path.join(stale, '.instance-heartbeat'), past, past);
+    try {
+      const [a,b] = await Promise.all([reapAbandonedBinarySpools(), reapAbandonedBinarySpools()]);
+      assert.equal(a+b,1,'only one reaper may claim and delete the exact stale object');
+      await assert.rejects(stat(stale));
+    } finally { await rm(stale,{recursive:true,force:true}); }
+  });
+  test('precreated Windows spool with arbitrary-SID Modify fails without staging', async (t) => {
+    if (process.platform !== 'win32') return t.skip('Windows DACL contract');
+    const sandbox = await mkdtemp(path.join(folder, 'spool-attacker-'));
+    const ownerParent = path.join(sandbox, 'SanityCloud');
+    const unsafe = path.join(ownerParent, 'deskcommand-private-binary-spool-v3');
+    try {
+      await mkdir(ownerParent);
+      const tool = path.win32.join(process.env.SystemRoot, 'System32', 'icacls.exe');
+      const whoami = path.win32.join(process.env.SystemRoot, 'System32', 'whoami.exe');
+      const ownerSid = execFileSync(whoami, ['/user','/fo','csv','/nh'], {encoding:'utf8'}).match(/S-1-5-(?:\d+-)+\d+/)?.[0];
+      assert.ok(ownerSid, 'test fixture must prove an actual owner SID');
+      execFileSync(tool,[ownerParent, '/inheritance:r']);
+      execFileSync(tool,[ownerParent,'/grant:r',`*${ownerSid}:(OI)(CI)(F)`,
+        '*S-1-5-18:(OI)(CI)(F)','*S-1-5-32-544:(OI)(CI)(F)']);
+      await mkdir(unsafe);
+      execFileSync(tool, [unsafe, '/grant', '*S-1-5-32-545:(OI)(CI)(M)']);
+      const sourceUrl = new URL('../dist/utils/private-artifact-spool.js', import.meta.url).href;
+      const probe = `const m=await import(${JSON.stringify(sourceUrl)}); try {
+        await m.privateArtifactSpoolRoot(); process.exitCode=3;
+      } catch { process.exitCode=0; }`;
+      const result = spawnSync(process.execPath, ['--input-type=module', '--eval', probe],
+        {env: {...process.env, LOCALAPPDATA:sandbox, TEMP:sandbox, TMP:sandbox}, timeout:15_000, encoding:'utf8'});
+      assert.equal(result.status, 0, result.stderr || 'Untrusted precreated root was accepted');
+      assert.deepEqual(await readdir(unsafe), [], 'no instance or staged bytes on ACL rejection');
+    } finally { await rm(sandbox, {recursive:true, force:true}); }
   });
   test('source symlink rejected and private staged copy remains original after source is replaced', async (t) => {
     const link=path.join(folder,'test-link.tar');

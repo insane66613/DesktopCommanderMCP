@@ -36,7 +36,7 @@
     "bump": "node scripts/sync-version.js --bump",
     "bump:minor": "node scripts/sync-version.js --bump --minor",
     "bump:major": "node scripts/sync-version.js --bump --major",
-    "build": "node scripts/assert-build-isolated.mjs && tsc && shx cp setup-claude-server.js uninstall-claude-server.js track-installation.js dist/ && shx chmod +x dist/*.js && shx mkdir -p dist/data && shx cp src/data/onboarding-prompts.json dist/data/ && shx mkdir -p dist/remote-device/scripts && shx cp src/remote-device/scripts/blocking-offline-update.js dist/remote-device/scripts/ && node scripts/build-ui-runtime.cjs && shx cp scripts/http-mcp-bridge.mjs dist/",
+    "build": "node scripts/assert-build-isolated.mjs && tsc && shx cp setup-claude-server.js uninstall-claude-server.js track-installation.js dist/ && shx chmod +x dist/*.js && shx mkdir -p dist/data && shx cp src/data/onboarding-prompts.json dist/data/ && shx mkdir -p dist/remote-device/scripts && shx cp src/remote-device/scripts/blocking-offline-update.js dist/remote-device/scripts/ && node scripts/build-ui-runtime.cjs && shx cp scripts/http-mcp-bridge.mjs dist/ && shx cp scripts/PrivateArtifactSpoolSecurity.ps1 dist/",
     "watch": "node scripts/assert-build-isolated.mjs && tsc --watch",
     "start": "node dist/index.js",
     "start:http": "node dist/http-mcp-bridge.mjs",

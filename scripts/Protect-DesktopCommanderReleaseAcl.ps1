@@ -26,6 +26,15 @@ if (-not (Test-Path -LiteralPath $icaclsExe)) { throw 'System icacls.exe missing
 $gitExe = 'C:\Program Files\Git\cmd\git.exe'
 if (-not (Test-Path -LiteralPath $gitExe)) { throw 'Protected Git executable missing' }
 if ($Mode -eq 'Apply' -and -not $AcknowledgeOwnerApproval) { throw 'Explicit owner approval flag required' }
+if ($Mode -eq 'Apply' -and -not $FixtureRoot) {
+    # A checkout script cannot attest itself while its code tree is writable.
+    # The independently owner-protected launcher verifies this file's exact
+    # hash BEFORE execution, from the anchored Program Files root.
+    $protected='C:\Program Files\SanityCloud\DesktopCommanderAcl\Protect-DesktopCommanderReleaseAcl.ps1'
+    if ([IO.Path]::GetFullPath($MyInvocation.MyCommand.Path) -ine $protected) {
+        throw 'Production ACL Apply requires independently protected owner launcher'
+    }
+}
 if ($InjectFixtureFailureAfterFirstTarget -and -not $FixtureRoot) { throw 'Fault injection permitted only for a synthetic fixture' }
 if ($Mode -eq 'Apply' -and [string]::IsNullOrWhiteSpace($EvidenceDirectory)) { throw 'EvidenceDirectory required for Apply' }
 $ownerSid = [System.Security.Principal.WindowsIdentity]::GetCurrent().User
@@ -101,8 +110,13 @@ function Assert-DescendantAcl([string]$root, [bool]$privateHistory) {
         [int][Security.AccessControl.FileSystemRights]::DeleteSubdirectoriesAndFiles -bor
         [int][Security.AccessControl.FileSystemRights]::ChangePermissions -bor
         [int][Security.AccessControl.FileSystemRights]::TakeOwnership
-    if (-not (Get-Item -LiteralPath $root -Force).PSIsContainer) { return }
-    foreach ($node in (Get-ChildItem -LiteralPath $root -Recurse -Force -ErrorAction Stop)) {
+    # Check the root itself and every descendant. Parent-only ACL reports can
+    # otherwise miss dangerous explicit child grants or broad writable roots.
+    $nodes = @(Get-Item -LiteralPath $root -Force -ErrorAction Stop)
+    if ($nodes[0].PSIsContainer) {
+        $nodes += @(Get-ChildItem -LiteralPath $root -Recurse -Force -ErrorAction Stop)
+    }
+    foreach ($node in $nodes) {
         if (($node.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) {
             throw "Reparse-point descendant cannot be attested: $($node.FullName)"
         }
@@ -129,13 +143,19 @@ foreach ($target in $targets) {
     $prior[$target] = (Get-Acl -LiteralPath $target).Sddl
 }
 if ($Mode -eq 'Audit') {
+    $findings = @()
     foreach ($target in $targets) {
         $acl = Get-Acl -LiteralPath $target
         $aces = @($acl.Access | ForEach-Object {
             [pscustomobject]@{ Principal=$_.IdentityReference.Value; Rights=$_.FileSystemRights.ToString(); IsInherited=$_.IsInherited }
         })
-        [pscustomobject]@{ Path=$target; Owner=$acl.Owner; Protected=$acl.AreAccessRulesProtected; Aces=$aces }
+        $issue = $null
+        try { Assert-DescendantAcl -root $target -privateHistory ([bool]($history -and $target -ieq $history)) }
+        catch { $issue = $_.Exception.Message; $findings += ('['+$target+'] '+$issue) }
+        [pscustomobject]@{ Path=$target; Owner=$acl.Owner; Protected=$acl.AreAccessRulesProtected;
+            Aces=$aces; Compliance=if($issue){'FAIL'}else{'PASS'}; Finding=$issue }
     }
+    if ($findings.Count) { throw ('ACL audit HOLD (no changes): '+($findings -join '; ')) }
     return
 }
 $evidence = [IO.Path]::GetFullPath($EvidenceDirectory)
