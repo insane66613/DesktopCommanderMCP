@@ -36,7 +36,7 @@
     "bump": "node scripts/sync-version.js --bump",
     "bump:minor": "node scripts/sync-version.js --bump --minor",
     "bump:major": "node scripts/sync-version.js --bump --major",
-    "build": "node scripts/assert-build-isolated.mjs && tsc && shx cp setup-claude-server.js uninstall-claude-server.js track-installation.js dist/ && shx chmod +x dist/*.js && shx mkdir -p dist/data && shx cp src/data/onboarding-prompts.json dist/data/ && shx mkdir -p dist/remote-device/scripts && shx cp src/remote-device/scripts/blocking-offline-update.js dist/remote-device/scripts/ && node scripts/build-ui-runtime.cjs && shx cp scripts/http-mcp-bridge.mjs dist/",
+    "build": "node scripts/assert-build-isolated.mjs && tsc && shx cp setup-claude-server.js uninstall-claude-server.js track-installation.js dist/ && shx chmod +x dist/*.js && shx mkdir -p dist/data && shx cp src/data/onboarding-prompts.json dist/data/ && shx mkdir -p dist/remote-device/scripts && shx cp src/remote-device/scripts/blocking-offline-update.js dist/remote-device/scripts/ && node scripts/build-ui-runtime.cjs && shx cp scripts/http-mcp-bridge.mjs dist/ && shx cp scripts/PrivateArtifactSpoolSecurity.ps1 dist/",
     "watch": "node scripts/assert-build-isolated.mjs && tsc --watch",
     "start": "node dist/index.js",
     "start:http": "node dist/http-mcp-bridge.mjs",
@@ -116,7 +116,7 @@
     "highlight.js": "^11.11.1",
     "ipaddr.js": "^2.5.0",
     "isbinaryfile": "^5.0.4",
-    "markdown-it": "^14.3.2",
+    "markdown-it": "^14.3.3",
     "md-to-pdf": "^5.2.5",
     "open": "^10.2.0",
     "pdf-lib": "^1.17.1",
@@ -162,6 +162,8 @@
     "exceljs": {
       "uuid": "^11.1.1"
     },
-    "proxy-addr": "^2.0.8"
+    "proxy-addr": "^2.0.8",
+    "cross-spawn": "7.1.2",
+    "ws": "8.23.2"
   }
 }

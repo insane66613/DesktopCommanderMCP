@@ -1,14 +1,16 @@
 import { test, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash, randomBytes } from 'node:crypto';
-import { mkdtemp, writeFile, unlink, readFile, symlink, rm } from 'node:fs/promises';
+import { mkdtemp, writeFile, unlink, readFile, symlink, rm, mkdir, utimes, stat, readdir } from 'node:fs/promises';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import {
   stageBinaryArtifact, getBinaryArtifactChunk, closeBinaryArtifact,
   binaryTransferStats, CHUNK_BYTES, MAX_ARTIFACT_BYTES,
 } from '../dist/utils/disk-backed-transfer.js';
-import { readNativeSnapshot, nativeSnapshotStats, retainNativeSnapshotBytes } from '../dist/utils/native-snapshot-resource.js';
+import { readNativeSnapshot, nativeSnapshotStats, retainNativeSnapshotBytes, releaseNativeSnapshot } from '../dist/utils/native-snapshot-resource.js';
+import { privateArtifactSpoolRoot, reapAbandonedBinarySpools, ORPHAN_GRACE_MS } from '../dist/utils/private-artifact-spool.js';
 
 const sha = b => createHash('sha256').update(b).digest('hex');
 const folder = await mkdtemp(path.join(tmpdir(), 'dc-test-chunks-'));
@@ -70,6 +72,36 @@ try {
     }
     assert.equal(binaryTransferStats().count,0);
   });
+  test('close revokes an issued but unread chunk resource without touching unrelated tickets', async () => {
+    const m = await stageBinaryArtifact({sourcePath: source, expectedSha256: digest, expectedByteCount: bytes.length});
+    const c = await getBinaryArtifactChunk({transferId: m.transferId, chunkIndex: 0});
+    const unrelatedBytes = Buffer.from('safe unrelated native snapshot');
+    const unrelated = retainNativeSnapshotBytes('unrelated.zip', unrelatedBytes, sha(unrelatedBytes));
+    assert.equal(await closeBinaryArtifact(m.transferId), true);
+    assert.equal(readNativeSnapshot(c.resource.uri), null,
+      'the previously issued bearer must be revoked immediately upon close');
+    assert.ok(readNativeSnapshot(unrelated.uri)?.contents?.length === 1,
+      'closing one transfer must not invalidate another native resource');
+    // This unrelated ticket allows two reads and would otherwise leak into
+    // the next test's deliberately saturated three-ticket registry.
+    assert.equal(releaseNativeSnapshot(unrelated.uri), true);
+  });
+  test('resuming a chunk invalidates the previous unread link without unbounded tickets', async () => {
+    const m = await stageBinaryArtifact({sourcePath: source, expectedSha256:digest, expectedByteCount:bytes.length});
+    const original = await getBinaryArtifactChunk({transferId:m.transferId, chunkIndex:0});
+    const second = await getBinaryArtifactChunk({transferId:m.transferId, chunkIndex:1});
+    const third = await getBinaryArtifactChunk({transferId:m.transferId, chunkIndex:2});
+    // Native registry is at its three-ticket limit. Replacement must release
+    // the earlier ticket *before* resource admission, not fail quota checks.
+    const replacement = await getBinaryArtifactChunk({transferId:m.transferId, chunkIndex:0});
+    assert.notEqual(original.resource.uri, replacement.resource.uri);
+    assert.equal(readNativeSnapshot(original.resource.uri), null,
+      'a retried chunk must revoke its older unread ticket');
+    assert.ok(readNativeSnapshot(replacement.resource.uri)?.contents?.length === 1);
+    assert.ok(readNativeSnapshot(second.resource.uri)?.contents?.length === 1);
+    assert.ok(readNativeSnapshot(third.resource.uri)?.contents?.length === 1);
+    await closeBinaryArtifact(m.transferId);
+  });
   test('failed cleanup remains accounted and retries without deleting unrelated state', async () => {
     const m=await stageBinaryArtifact({sourcePath:source,expectedSha256:digest,expectedByteCount:bytes.length});
     await assert.rejects(() => closeBinaryArtifact(m.transferId,
@@ -100,6 +132,93 @@ try {
       await assert.rejects(getBinaryArtifactChunk({transferId:m.transferId,chunkIndex:0}),/expired|missing/);
     } finally {Date.now=clock;}
     assert.equal(binaryTransferStats().count,0);
+  });
+  test('private spool has an owner-only parent and reaps only stale owned-format roots', async () => {
+    const current = await privateArtifactSpoolRoot();
+    const parent = path.dirname(current);
+    const orphan = path.join(parent, 'instance-999999-' + randomBytes(12).toString('hex'));
+    const stillAlive = path.join(parent, 'instance-' + process.pid + '-' + randomBytes(12).toString('hex'));
+    const unrelated = path.join(parent, 'unrelated-' + randomBytes(4).toString('hex'));
+    await mkdir(orphan);
+    await mkdir(stillAlive);
+    await writeFile(path.join(stillAlive, '.instance-heartbeat'), '', {mode: 0o600});
+    await writeFile(path.join(orphan, '.instance-heartbeat'), '', {mode: 0o600});
+    await mkdir(unrelated);
+    const past = new Date(Date.now() - ORPHAN_GRACE_MS - 90_000);
+    await utimes(path.join(orphan, '.instance-heartbeat'), past, past);
+    await utimes(path.join(stillAlive, '.instance-heartbeat'), past, past);
+    try {
+      const removed = await reapAbandonedBinarySpools();
+      assert.ok(removed >= 1, 'a synthetic stale owned-format directory is reaped');
+      await assert.rejects(stat(orphan));
+      assert.ok((await stat(unrelated)).isDirectory(), 'unrelated directory must not be reaped');
+      assert.ok((await stat(stillAlive)).isDirectory(), 'a stale but live PID must survive');
+      assert.ok((await stat(current)).isDirectory(), 'active process root must survive');
+      if (process.platform !== 'win32') {
+        const secured = await stat(parent);
+        assert.equal(secured.mode & 0o077, 0, 'POSIX parent must be private');
+      } else {
+        // Windows chmod(0700) is insufficient; require the native DACL readback.
+        const icaclsExe = path.win32.join(process.env.SystemRoot, 'System32', 'icacls.exe');
+        const acl = execFileSync(icaclsExe, [parent], {encoding: 'utf8'});
+        assert.doesNotMatch(acl, /Authenticated Users|CodexSandboxUsers|BUILTIN\\Users:/i);
+        assert.match(acl, /Administrators/i);
+        const staged = await stageBinaryArtifact({
+          sourcePath: source, expectedSha256: digest, expectedByteCount: bytes.length,
+        });
+        try {
+          const folder = (await readdir(current)).find(name => name.startsWith('dc-mcp-transfer-'));
+          assert.ok(folder);
+          const fileAcl = execFileSync(icaclsExe, [path.join(current, folder, 'artifact.bin')], {encoding:'utf8'});
+          assert.doesNotMatch(fileAcl, /Authenticated Users|CodexSandboxUsers|BUILTIN\\Users:/i);
+        } finally {
+          await closeBinaryArtifact(staged.transferId);
+        }
+      }
+    } finally {
+      await rm(orphan, {recursive: true, force: true});
+      await rm(stillAlive, {recursive: true, force: true});
+      await rm(unrelated, {recursive: true, force: true});
+    }
+  });
+  test('two reapers share one atomic stale-directory claim', async () => {
+    const parent = path.dirname(await privateArtifactSpoolRoot());
+    const stale = path.join(parent, 'instance-999998-' + randomBytes(12).toString('hex'));
+    await mkdir(stale);
+    await writeFile(path.join(stale, '.instance-heartbeat'), '');
+    const past = new Date(Date.now() - ORPHAN_GRACE_MS - 90_000);
+    await utimes(path.join(stale, '.instance-heartbeat'), past, past);
+    try {
+      const [a,b] = await Promise.all([reapAbandonedBinarySpools(), reapAbandonedBinarySpools()]);
+      assert.equal(a+b,1,'only one reaper may claim and delete the exact stale object');
+      await assert.rejects(stat(stale));
+    } finally { await rm(stale,{recursive:true,force:true}); }
+  });
+  test('precreated Windows spool with arbitrary-SID Modify fails without staging', async (t) => {
+    if (process.platform !== 'win32') return t.skip('Windows DACL contract');
+    const sandbox = await mkdtemp(path.join(folder, 'spool-attacker-'));
+    const ownerParent = path.join(sandbox, 'SanityCloud');
+    const unsafe = path.join(ownerParent, 'deskcommand-private-binary-spool-v3');
+    try {
+      await mkdir(ownerParent);
+      const tool = path.win32.join(process.env.SystemRoot, 'System32', 'icacls.exe');
+      const whoami = path.win32.join(process.env.SystemRoot, 'System32', 'whoami.exe');
+      const ownerSid = execFileSync(whoami, ['/user','/fo','csv','/nh'], {encoding:'utf8'}).match(/S-1-5-(?:\d+-)+\d+/)?.[0];
+      assert.ok(ownerSid, 'test fixture must prove an actual owner SID');
+      execFileSync(tool,[ownerParent, '/inheritance:r']);
+      execFileSync(tool,[ownerParent,'/grant:r',`*${ownerSid}:(OI)(CI)(F)`,
+        '*S-1-5-18:(OI)(CI)(F)','*S-1-5-32-544:(OI)(CI)(F)']);
+      await mkdir(unsafe);
+      execFileSync(tool, [unsafe, '/grant', '*S-1-5-32-545:(OI)(CI)(M)']);
+      const sourceUrl = new URL('../dist/utils/private-artifact-spool.js', import.meta.url).href;
+      const probe = `const m=await import(${JSON.stringify(sourceUrl)}); try {
+        await m.privateArtifactSpoolRoot(); process.exitCode=3;
+      } catch { process.exitCode=0; }`;
+      const result = spawnSync(process.execPath, ['--input-type=module', '--eval', probe],
+        {env: {...process.env, LOCALAPPDATA:sandbox, TEMP:sandbox, TMP:sandbox}, timeout:15_000, encoding:'utf8'});
+      assert.equal(result.status, 0, result.stderr || 'Untrusted precreated root was accepted');
+      assert.deepEqual(await readdir(unsafe), [], 'no instance or staged bytes on ACL rejection');
+    } finally { await rm(sandbox, {recursive:true, force:true}); }
   });
   test('source symlink rejected and private staged copy remains original after source is replaced', async (t) => {
     const link=path.join(folder,'test-link.tar');

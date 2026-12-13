@@ -8,12 +8,12 @@
  */
 import { createHash, randomBytes } from 'node:crypto';
 import { createReadStream, createWriteStream, constants } from 'node:fs';
-import { chmod, lstat, mkdir, mkdtemp, open, rm } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { lstat, mkdtemp, open, rm } from 'node:fs/promises';
 import path from 'node:path';
 import { pipeline } from 'node:stream/promises';
 import { Transform } from 'node:stream';
-import { retainNativeSnapshotBytes } from './native-snapshot-resource.js';
+import { retainNativeSnapshotBytes, releaseNativeSnapshot } from './native-snapshot-resource.js';
+import { privateArtifactSpoolRoot } from './private-artifact-spool.js';
 
 export const MAX_ARTIFACT_BYTES = 512_000_000;
 export const MAX_AGGREGATE_BYTES = 2 * 1024 * 1024 * 1024;
@@ -37,6 +37,7 @@ interface Transfer {
   state: 'copying' | 'ready' | 'closing' | 'cleanup_pending';
   activeReads: number;
   chunkHashes: string[];
+  issuedResourceUris: Map<number, string>;
 }
 
 export interface TransferManifest {
@@ -51,7 +52,6 @@ export interface TransferManifest {
 
 const active = new Map<string, Transfer>();
 const inFlight = new Set<string>();
-const base = path.join(tmpdir(), `deskcommand-binary-artifacts-${process.pid}-${randomBytes(8).toString('hex')}`);
 
 function assertId(id: string): void {
   if (!ID_RE.test(id)) throw new Error('Invalid artifact transfer identifier');
@@ -69,6 +69,10 @@ async function clean(entry: Transfer, remove: RemoveSpool = rm): Promise<void> {
   entry.state = 'closing';
   try {
     await remove(entry.directory, { recursive: true, force: true, maxRetries: 1 });
+    // Close/expiration revokes all single-use resource capabilities already
+    // issued for this transfer, even if the host has not read them yet.
+    for (const uri of entry.issuedResourceUris.values()) releaseNativeSnapshot(uri);
+    entry.issuedResourceUris.clear();
     if (active.get(entry.id) === entry) active.delete(entry.id);
   } catch (error) {
     entry.state = priorState;
@@ -85,6 +89,13 @@ async function expire(now = Date.now()): Promise<void> {
   }
 }
 
+// In-process expiry must not depend on another client tool invocation. The
+// timer is unref'd so an otherwise idle MCP subprocess can exit normally.
+const expiryTimer = setInterval(() => {
+  void expire().catch(() => { /* quotas remain reserved on cleanup failure */ });
+}, 60_000);
+expiryTimer.unref();
+
 function manifest(entry: Transfer): TransferManifest {
   return {
     transferId: entry.id,
@@ -97,11 +108,10 @@ function manifest(entry: Transfer): TransferManifest {
   };
 }
 
-async function ensureParent(): Promise<void> {
-  await mkdir(base, { recursive: true, mode: 0o700 });
-  await chmod(base, 0o700);
-  const s = await lstat(base);
-  if (!s.isDirectory() || s.isSymbolicLink()) throw new Error('Unsafe binary transfer spool');
+async function ensureParent(): Promise<string> {
+  // The shared root and process subdirectory have independently verified
+  // private ACLs; no source bytes are staged until this succeeds.
+  return privateArtifactSpoolRoot();
 }
 
 /**
@@ -131,11 +141,11 @@ export async function stageBinaryArtifact(input: {
     id, directory: '', filePath: '', sha256: expectedSha256.toLowerCase(),
     byteCount: expectedByteCount, chunkCount: Math.ceil(expectedByteCount / CHUNK_BYTES),
     createdAt: Date.now(), expiresAt: Date.now() + TRANSFER_TTL_MS,
-    state: 'copying', activeReads: 0, chunkHashes: [],
+    state: 'copying', activeReads: 0, chunkHashes: [], issuedResourceUris: new Map(),
   };
   active.set(id, entry);
   try {
-    await ensureParent();
+    const base = await ensureParent();
     entry.directory = await mkdtemp(path.join(base, SPOOLED_PREFIX));
     entry.filePath = path.join(entry.directory, 'artifact.bin');
     // O_NOFOLLOW prevents post-lstat source symlink swaps on platforms that
@@ -249,10 +259,19 @@ export async function getBinaryArtifactChunk(input: {
       throw new Error('Staged artifact chunk hash mismatch');
     }
     // Resource bytes remain pinned even if the private staged file is closed.
+    // Free a previously issued token BEFORE the bounded resource registry
+    // admits a replacement, so a saturated three-ticket registry can recover.
+    // The staged bytes remain available if resource admission fails.
+    const earlier = entry.issuedResourceUris.get(input.chunkIndex);
+    if (earlier) {
+      releaseNativeSnapshot(earlier);
+      entry.issuedResourceUris.delete(input.chunkIndex);
+    }
     const resource = retainNativeSnapshotBytes(
       `chunk-${entry.id.slice(0, 12)}-${String(input.chunkIndex).padStart(6, '0')}.part`,
       bytes, digest, 1,
     );
+    entry.issuedResourceUris.set(input.chunkIndex, resource.uri);
     return { ...manifest(entry), chunkIndex: input.chunkIndex,
       chunkOffset: offset, chunkByteCount: size, chunkSha256: digest, resource };
   } finally {
