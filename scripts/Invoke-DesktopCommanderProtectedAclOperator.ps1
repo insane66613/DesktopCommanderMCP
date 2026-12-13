@@ -17,10 +17,10 @@ $actualScript=[IO.Path]::GetFullPath($MyInvocation.MyCommand.Path)
 $expectedScript=Join-Path $installedRoot 'Invoke-DesktopCommanderProtectedAclOperator.ps1'
 $source=Join-Path $installedRoot 'Protect-DesktopCommanderReleaseAcl.ps1'
 $manifestPath=Join-Path $installedRoot 'release-authority.json'
-$trusted=@(
-    [Security.Principal.WindowsIdentity]::GetCurrent().User.Value,
-    'S-1-5-18','S-1-5-32-544'
-)|Select-Object -Unique
+# Fixed authority principals: never promote the dynamic invoking user.
+# The protected installer MUST grant owner/system/admin only. Read-only users
+# may execute an authorized audit, but never become trusted writers.
+$trusted=@('S-1-5-18','S-1-5-32-544')
 function Assert-TrustedObject([string]$path,[bool]$mustBeProtected) {
     $item=Get-Item -LiteralPath $path -Force -ErrorAction Stop
     if (($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) {
@@ -68,7 +68,8 @@ if ($FixtureOnly) {
 if ($actualScript -ine $expectedScript) {
     throw 'Production operator must be launched from independently protected Program Files root'
 }
-foreach($p in @($installedRoot,$actualScript,$source,$manifestPath)) {
+# Protect the parent from DELETE_CHILD/rename attacks against the pinned root.
+foreach($p in @((Split-Path $installedRoot -Parent),$installedRoot,$actualScript,$source,$manifestPath)) {
     Assert-TrustedObject $p $true
 }
 $manifest=Get-Content -LiteralPath $manifestPath -Raw |ConvertFrom-Json

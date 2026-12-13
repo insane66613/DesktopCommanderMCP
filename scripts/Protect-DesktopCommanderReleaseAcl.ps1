@@ -43,14 +43,17 @@ if ($Mode -eq 'Apply' -and -not $FixtureRoot) {
     if (@($PSBoundParameters.Keys|Where-Object{$_ -in $pinKeys}).Count) {
         throw 'Direct caller-supplied production trust pins are forbidden'
     }
-    $currentOwner=[Security.Principal.WindowsIdentity]::GetCurrent().User.Value
-    $trustedSids=@($currentOwner,'S-1-5-18','S-1-5-32-544')
+    # Do NOT promote the invoking user into authority. A non-admin principal
+    # with an explicit write ACE must be rejected, even when it is the caller.
+    $trustedSids=@('S-1-5-18','S-1-5-32-544')
     $writeMask=[int][Security.AccessControl.FileSystemRights]::Write -bor
         [int][Security.AccessControl.FileSystemRights]::Delete -bor
         [int][Security.AccessControl.FileSystemRights]::DeleteSubdirectoriesAndFiles -bor
         [int][Security.AccessControl.FileSystemRights]::ChangePermissions -bor
         [int][Security.AccessControl.FileSystemRights]::TakeOwnership
-    foreach($candidate in @($secureRoot,$self,$authorityPath)) {
+    # The protected root is replaceable if its parent grants DELETE_CHILD.
+    # Verify the fixed parent as part of the same authority chain.
+    foreach($candidate in @((Split-Path $secureRoot -Parent),$secureRoot,$self,$authorityPath)) {
         $item=Get-Item -LiteralPath $candidate -Force -ErrorAction Stop
         if (($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) {
             throw 'Untrusted production authority reparse point'

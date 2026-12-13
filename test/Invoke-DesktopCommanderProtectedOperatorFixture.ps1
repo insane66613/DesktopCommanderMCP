@@ -11,16 +11,45 @@ if(Test-Path $fixture){throw 'Refusing fixture replay'}
 New-Item -ItemType Directory $fixture|Out-Null
 # Test the real protected-root contract, never weaken the fixture check.
 $icacls=Join-Path $env:SystemRoot 'System32/icacls.exe'
-$owner=[Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+$operatorSid=[Security.Principal.WindowsIdentity]::GetCurrent().User.Value
 & $icacls $fixture /inheritance:r |Out-Null
 if($LASTEXITCODE -ne 0){throw 'Fixture root DACL protection failed'}
-& $icacls $fixture /grant:r ('*'+$owner+':(OI)(CI)(F)') '*S-1-5-18:(OI)(CI)(F)' '*S-1-5-32-544:(OI)(CI)(F)'|Out-Null
-if($LASTEXITCODE -ne 0){throw 'Fixture root owner DACL failed'}
+& $icacls $fixture /grant:r '*S-1-5-18:(OI)(CI)(F)' '*S-1-5-32-544:(OI)(CI)(F)' |Out-Null
+if($LASTEXITCODE -ne 0){throw 'Fixture root trusted DACL failed'}
+& $icacls $fixture /setowner '*S-1-5-32-544' |Out-Null
+if($LASTEXITCODE -ne 0){throw 'Fixture root owner must be Administrators'}
 $copy=Join-Path $fixture 'Protect-DesktopCommanderReleaseAcl.ps1'
 Copy-Item -LiteralPath $source -Destination $copy
+& $icacls $copy /inheritance:r |Out-Null
+& $icacls $copy /grant:r '*S-1-5-18:(F)' '*S-1-5-32-544:(F)' |Out-Null
+if($LASTEXITCODE -ne 0){throw 'Fixture hardener DACL failed'}
+& $icacls $copy /setowner '*S-1-5-32-544'|Out-Null
+if($LASTEXITCODE -ne 0){throw 'Fixture hardener owner must be Administrators'}
 $pin=(Get-FileHash $copy -Algorithm SHA256).Hash
 $good=& $launcher -FixtureOnly -Mode Audit -FixtureDirectory $fixture -FixtureExpectedSha256 $pin
 if($good -ne 'PINNED_FIXTURE_SOURCE_PASS'){throw 'Pinned protected operator positive fixture failed'}
+# The calling user is NOT automatically a trusted authority writer.
+# Even when the root is owned by Administrators, a separate explicit
+# current-user Write ACE must cause rejection, before hardener execution.
+$rootBeforeCaller=(Get-Acl $fixture).Sddl
+$aclCaller=Get-Acl $fixture
+$callerIdentity=[Security.Principal.SecurityIdentifier]::new($operatorSid)
+$callerWrite=[Security.AccessControl.FileSystemAccessRule]::new(
+    $callerIdentity,[Security.AccessControl.FileSystemRights]::Write,
+    [Security.AccessControl.InheritanceFlags]::None,
+    [Security.AccessControl.PropagationFlags]::None,
+    [Security.AccessControl.AccessControlType]::Allow)
+[void]$aclCaller.AddAccessRule($callerWrite)
+Set-Acl -LiteralPath $fixture -AclObject $aclCaller
+$callerReason=''
+try { & $launcher -FixtureOnly -Mode Audit -FixtureDirectory $fixture -FixtureExpectedSha256 $pin|Out-Null }
+catch{$callerReason=$_.Exception.Message}
+$restoreCaller=Get-Acl $fixture
+$restoreCaller.SetSecurityDescriptorSddlForm($rootBeforeCaller)
+Set-Acl -LiteralPath $fixture -AclObject $restoreCaller
+if($callerReason -notmatch 'Mutable operator trust anchor') {
+    throw ('The invoking SID was accidentally trusted: '+$callerReason)
+}
 # A directory's DELETE_CHILD permission can replace protected children even
 # when the child itself has no direct untrusted Write/Modify ACE.
 $originalRootSddl=(Get-Acl $fixture).Sddl
