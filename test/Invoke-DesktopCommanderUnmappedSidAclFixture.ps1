@@ -29,6 +29,25 @@ $numeric=@((Get-Acl $sample).Access|Where-Object {
  $_.IdentityReference -is [Security.Principal.SecurityIdentifier] -and $_.IdentityReference.Value -eq $sid.Value
 })
 if($numeric.Count -ne 1){throw 'Fixture does not contain the actual Windows raw SID'}
+# A second actual Windows ACL renders the well-known ALL APPLICATION
+# PACKAGES SID as NTAccount but cannot reverse-translate its localized name.
+$appSid=[Security.Principal.SecurityIdentifier]::new(
+ [Security.Principal.WellKnownSidType]::WinBuiltinAnyPackageSid,$null)
+if($appSid.Value -cne 'S-1-15-2-1'){throw 'Unexpected built-in application package SID'}
+$appCache=Join-Path $root 'archived-app-package-cache.db'
+Set-Content $appCache -Value 'synthetic nonsecret Windows cache artifact'
+$rawSid=$sid
+$sid=$appSid
+AddRawSidRule $appCache ([Security.AccessControl.FileSystemRights]'Read, Synchronize')
+$sid=$rawSid
+$namedAce=@((Get-Acl $appCache).Access|Where-Object{$_.IdentityReference.Value -eq 'APPLICATION PACKAGE AUTHORITY\ALL APPLICATION PACKAGES'})
+if($namedAce.Count -ne 1 -or $namedAce[0].FileSystemRights -ne [Security.AccessControl.FileSystemRights]'Read, Synchronize'){
+ throw 'Known application package ACE fixture is not exact'
+}
+$unresolvable=$false
+try {[void]$namedAce[0].IdentityReference.Translate([Security.Principal.SecurityIdentifier])}
+catch {$unresolvable=$true}
+if(-not $unresolvable){throw 'Known built-in NTAccount fixture does not reproduce Windows translation failure'}
 & $guard -Mode Apply -FixtureRoot $root -IncludeFixtureHistory -AcknowledgeOwnerApproval -EvidenceDirectory $evidence|Out-Null
 if(-not $?){throw 'Read-only raw SID rejected by positive protected release fixture'}
 & $guard -Mode Audit -FixtureRoot $root -IncludeFixtureHistory|Out-Null
@@ -52,7 +71,15 @@ function Assert-FailClosed([string]$target,[Security.AccessControl.FileSystemRig
 Assert-FailClosed -target $sample -rights ([Security.AccessControl.FileSystemRights]::Modify) -needle 'descendant write capability'
 # A raw numeric SID must never bypass strict private tool-history protection.
 Assert-FailClosed -target $log -rights ([Security.AccessControl.FileSystemRights]'Read, Synchronize') -needle 'history access' -PrivateHistory
+# The recognized well-known package account remains UNTRUSTED even after
+# exact SID normalization; broad rights or history reads must still fail.
+$sid=$appSid
+Assert-FailClosed -target $appCache -rights ([Security.AccessControl.FileSystemRights]::Modify) -needle 'descendant write capability|Unresolvable descendant principal'
+Assert-FailClosed -target $log -rights ([Security.AccessControl.FileSystemRights]'Read, Synchronize') -needle 'history access' -PrivateHistory
+$sid=$rawSid
 & $guard -Mode Audit -FixtureRoot $root|Out-Null
 if((Get-Acl $sample).Sddl -ne $original){throw 'Synthetic read-only raw SID rule changed'}
 [pscustomobject]@{Status='PASS';ReadOnlyRawSidAccepted=$true;RawSidModifyRejected=$true;
- PrivateHistoryReadRejected=$true;AuditPreservedSddl=$true;Fixture=$root}|ConvertTo-Json -Compress
+ ReadOnlyWellKnownAppSidAccepted=$true;WellKnownAppSidWriteRejected=$true;
+ WellKnownAppPrivateHistoryReadRejected=$true;PrivateHistoryReadRejected=$true;
+ AuditPreservedSddl=$true;Fixture=$root}|ConvertTo-Json -Compress

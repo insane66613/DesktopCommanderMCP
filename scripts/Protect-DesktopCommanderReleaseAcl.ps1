@@ -194,7 +194,8 @@ function Assert-DescendantAcl([string]$root, [bool]$privateHistory) {
         if (($node.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) {
             throw "Reparse-point descendant cannot be attested: $($node.FullName)"
         }
-        foreach ($ace in (Get-Acl -LiteralPath $node.FullName -ErrorAction Stop).Access) {
+        $nodeAcl = Get-Acl -LiteralPath $node.FullName -ErrorAction Stop
+        foreach ($ace in $nodeAcl.Access) {
             if ($ace.AccessControlType -ne [Security.AccessControl.AccessControlType]::Allow) { continue }
             # An ACL may contain a legitimate raw (currently unresolvable)
             # Windows SID, e.g. an archived AppContainer capability. The
@@ -206,7 +207,25 @@ function Assert-DescendantAcl([string]$root, [bool]$privateHistory) {
                 $sid = $ace.IdentityReference.Value
             } else {
                 try { $sid = $ace.IdentityReference.Translate([Security.Principal.SecurityIdentifier]).Value }
-                catch { throw "Unresolvable descendant principal: $($node.FullName)" }
+                catch {
+                    # Archived Windows cache security descriptors can expose
+                    # the *well-known* ALL APPLICATION PACKAGES SID as an
+                    # NTAccount whose reverse translation fails on this host.
+                    # Accept only its exact built-in account label, exact
+                    # Read/Synchronize ACE and its immutable numeric SID in
+                    # the SAME captured Windows SDDL; never treat it as
+                    # trusted, and never permit a write or private-history read.
+                    $name = $ace.IdentityReference.Value
+                    $wellKnown = [Security.Principal.SecurityIdentifier]::new(
+                        [Security.Principal.WellKnownSidType]::WinBuiltinAnyPackageSid, $null)
+                    if ($name -cne 'APPLICATION PACKAGE AUTHORITY\ALL APPLICATION PACKAGES' -or
+                        $wellKnown.Value -cne 'S-1-15-2-1' -or
+                        $ace.FileSystemRights -ne [Security.AccessControl.FileSystemRights]'Read, Synchronize' -or
+                        $nodeAcl.Sddl -cnotmatch '\(A;;FR;;;AC\)') {
+                        throw "Unresolvable descendant principal: $($node.FullName)"
+                    }
+                    $sid = $wellKnown.Value
+                }
             }
             if ($privateHistory -and $sid -notin $trusted) {
                 # Path-component boundary prevents a lookalike sibling such as
