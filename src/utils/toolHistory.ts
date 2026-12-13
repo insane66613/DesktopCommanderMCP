@@ -3,7 +3,7 @@ import * as fs from 'fs';
 import * as path from 'path';
 import * as os from 'os';
 import { randomBytes } from 'node:crypto';
-import { redactToolArguments } from './tool-argument-privacy.js';
+import { redactToolArguments, redactBinaryTransferOutput } from './tool-argument-privacy.js';
 
 const NATIVE_RESOURCE_URI = /mcp-file:\/\/files\/[a-f0-9]{64}\/[A-Za-z0-9_.%~-]+/gi;
 
@@ -16,6 +16,14 @@ function redactNativeUriStrings(value: unknown, depth = 0): unknown {
 }
 
 function redactNativeResourceOutput(output: ServerResult): ServerResult {
+  const evidence = (output.structuredContent as Record<string, unknown> | undefined)?.responseEvidence;
+  if (evidence && typeof evidence === 'object' && 'receiptId' in evidence) {
+    return { ...output, structuredContent: {
+      ...output.structuredContent,
+      responseEvidence: { ...evidence, receiptId: '[redacted]' },
+    } };
+  }
+
   // Determine presence by content, NOT tool name, so tool aliases and future
   // MCP emitters cannot persist the bearer URI in user-visible history.
   const hasTicket = output.content.some(item => item.type === 'resource_link'
@@ -37,6 +45,7 @@ function redactNativeResourceOutput(output: ServerResult): ServerResult {
 export interface ToolCallOutcome {
   request_id: string;
   attempt: 0 | 1;
+  invocation_id?: string;
   outcome?: 'success' | 'error' | 'handler_exception';
   argument_bytes?: number;
   response_bytes?: number;
@@ -80,7 +89,7 @@ function formatLocalTimestamp(isoTimestamp: string): string {
   });
 }
 
-class ToolHistory {
+export class ToolHistory {
   private history: ToolCallRecord[] = [];
   private readonly MAX_ENTRIES = 1000;
   /**
@@ -112,9 +121,10 @@ class ToolHistory {
   private isWriting = false;
   private writeInterval?: NodeJS.Timeout;
 
-  constructor() {
-    // Store history in same directory as config to keep everything together
-    const historyDir = path.join(os.homedir(), '.claude-server-commander');
+  constructor(historyDirectory?: string) {
+    // Production uses the existing home directory; tests can safely inject an
+    // isolated path without touching any owner's real tool history.
+    const historyDir = historyDirectory ?? path.join(os.homedir(), '.claude-server-commander');
     
     // Ensure directory exists
     if (!fs.existsSync(historyDir)) {
@@ -164,7 +174,13 @@ class ToolHistory {
       // for everyone it was written for.
       this.history = records
         .slice(-this.MAX_ENTRIES)
-        .map(record => ({ ...record, output: this.capOutput(record.output) }));
+        .map(record => ({
+          ...record,
+          arguments: redactToolArguments(record.toolName, record.arguments),
+          output: this.capOutput(record.output && Array.isArray(record.output.content)
+            ? redactBinaryTransferOutput(record.toolName, redactNativeResourceOutput(record.output))
+            : record.output),
+        }));
 
       // If file is getting too large, trim it
       if (lines.length > this.MAX_ENTRIES * 2) {
@@ -328,7 +344,7 @@ class ToolHistory {
       timestamp: new Date().toISOString(),
       toolName,
       arguments: redactToolArguments(toolName, args),
-      output: this.capOutput(redactNativeResourceOutput(output)),
+      output: this.capOutput(redactBinaryTransferOutput(toolName, redactNativeResourceOutput(output))),
       duration,
       ...outcome,
     };
