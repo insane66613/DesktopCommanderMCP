@@ -171,6 +171,19 @@ function Assert-DescendantAcl([string]$root, [bool]$privateHistory) {
         [int][Security.AccessControl.FileSystemRights]::DeleteSubdirectoriesAndFiles -bor
         [int][Security.AccessControl.FileSystemRights]::ChangePermissions -bor
         [int][Security.AccessControl.FileSystemRights]::TakeOwnership
+    # The preexisting Puppeteer Chrome BINARY install has two Windows
+    # AppContainer capability read grants needed by Chromium's sandbox. They
+    # are not grants on tool-history.jsonl or any other profile/cache path.
+    # Pin the exact two SIDs and exact Chrome build subtree. A new build,
+    # a different capability or any write-capable ACE must fail closed.
+    $chromeBinaryRoot = if ($privateHistory) {
+        Join-Path $root 'puppeteer-cache\chrome\win64-154.0.8037.92\chrome-win64'
+    } else { $null }
+    $chromeReadSids = @(
+        'S-1-15-3-1024-2302894289-466761758-1166120688-1039016420-2430351297-4240214049-4028510897-3317428798',
+        'S-1-15-3-1024-3424233489-972189580-2057154623-747635277-1604371224-316187997-3786583170-1043257646'
+    )
+    $chromeExactRead = [Security.AccessControl.FileSystemRights]'ReadAndExecute, Synchronize'
     # Check the root itself and every descendant. Parent-only ACL reports can
     # otherwise miss dangerous explicit child grants or broad writable roots.
     $nodes = @(Get-Item -LiteralPath $root -Force -ErrorAction Stop)
@@ -186,7 +199,20 @@ function Assert-DescendantAcl([string]$root, [bool]$privateHistory) {
             try { $sid = $ace.IdentityReference.Translate([Security.Principal.SecurityIdentifier]).Value }
             catch { throw "Unresolvable descendant principal: $($node.FullName)" }
             if ($privateHistory -and $sid -notin $trusted) {
-                throw "Untrusted principal retains history access: $($node.FullName)"
+                # Path-component boundary prevents a lookalike sibling such as
+                # chrome-win64-malicious from qualifying for read-only access.
+                $canonical = [IO.Path]::GetFullPath($node.FullName).TrimEnd('\')
+                $chromeParent = [IO.Path]::GetFullPath($chromeBinaryRoot).TrimEnd('\')
+                $underChromeBinary = $canonical.Equals(
+                    $chromeParent, [StringComparison]::OrdinalIgnoreCase) -or
+                    $canonical.StartsWith(($chromeParent + '\'),
+                        [StringComparison]::OrdinalIgnoreCase)
+                $safeChromeRead = $underChromeBinary -and
+                    $sid -in $chromeReadSids -and
+                    $ace.FileSystemRights -eq $chromeExactRead
+                if (-not $safeChromeRead) {
+                    throw "Untrusted principal retains history access: $($node.FullName)"
+                }
             }
             if ($sid -notin $trusted -and (([int]$ace.FileSystemRights -band $writeBits) -ne 0)) {
                 throw "Untrusted principal retains descendant write capability: $($node.FullName)"
