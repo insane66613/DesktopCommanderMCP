@@ -1,6 +1,7 @@
 import { execFileSync } from 'node:child_process';
 import { createHash, randomBytes } from 'node:crypto';
-import { open, realpath, stat, unlink, link } from 'node:fs/promises';
+import { constants } from 'node:fs';
+import { open, realpath, stat, lstat, unlink, link } from 'node:fs/promises';
 import path from 'node:path';
 import PizZip from 'pizzip';
 
@@ -15,6 +16,7 @@ export interface RepoSnapshotInput {
   outputPath: string;
   paths: string[];
   expectedCommit?: string;
+  idempotencyKey?: string;
 }
 
 export interface RepoSnapshotResult {
@@ -24,6 +26,8 @@ export interface RepoSnapshotResult {
   sourceCommit: string;
   fileCount: number;
   manifestName: string;
+  publicationState?: 'published' | 'recovered';
+  requestFingerprint?: string;
 }
 
 function git(repo: string, args: string[], maxBuffer = 24 * 1024 * 1024): Buffer {
@@ -41,6 +45,7 @@ function validGitPath(value: string): boolean {
     && !value.startsWith('/')
     && !value.endsWith('/')
     && value.split('/').every(part => part !== '' && part !== '.' && part !== '..'
+      && !/[. ]$/.test(part)
       && !/^(CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(?:\.|$)/i.test(part))
     && value.toLowerCase() !== MANIFEST_NAME.toLowerCase();
 }
@@ -65,6 +70,46 @@ function sha256(value: Buffer): string {
   return createHash('sha256').update(value).digest('hex');
 }
 
+// A collision does not prove that the existing destination contains our archive.
+// Return the identity of the newly generated, authorized candidate only. The
+// caller can use stage_binary_artifact with these values to reconcile the
+// existing bytes, without overwriting the destination or replaying creation.
+function occupiedDestination(commit: string, digest: string, byteCount: number): Error {
+  return Object.assign(new Error(
+    `EEXIST: snapshot destination occupied; no overwrite. ` +
+    `Expected candidate sourceCommit=${commit}, sha256=${digest}, byteCount=${byteCount}. ` +
+    'Existing bytes are UNVERIFIED. Reconcile with stage_binary_artifact using the exact ' +
+    'output path, expectedSha256 and expectedByteCount; do not replay snapshot creation.'
+  ), { code: 'EEXIST' });
+}
+
+// The immutable archive is the durable destination-scoped receipt. Never trust a
+// mutable sidecar or expose bytes from an occupied file. Read at most the exact
+// authorized candidate length, then compare against freshly generated Git bytes.
+async function matchesPublishedArchive(target: string, archive: Buffer): Promise<boolean> {
+  const sameFile = (a: Awaited<ReturnType<typeof lstat>>, b: Awaited<ReturnType<typeof lstat>>) =>
+    a.dev === b.dev && a.ino === b.ino && a.size === b.size
+    && a.mtimeMs === b.mtimeMs && a.ctimeMs === b.ctimeMs;
+  try {
+    const before = await lstat(target);
+    if (!before.isFile() || before.size !== archive.length) return false;
+    const handle = await open(target, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0));
+    try {
+      const opened = await handle.stat();
+      if (!opened.isFile() || !sameFile(before, opened)) return false;
+      const bytes = Buffer.alloc(archive.length);
+      let offset = 0;
+      while (offset < bytes.length) {
+        const { bytesRead } = await handle.read(bytes, offset, bytes.length - offset, offset);
+        if (!bytesRead) return false;
+        offset += bytesRead;
+      }
+      return bytes.equals(archive) && sameFile(opened, await handle.stat())
+        && sameFile(opened, await lstat(target));
+    } finally { await handle.close(); }
+  } catch { return false; }
+}
+
 export async function createRepoSnapshot(input: RepoSnapshotInput,
   reserve?: (archive: Buffer, digest: string) => () => void): Promise<RepoSnapshotResult> {
   if (!path.isAbsolute(input.repoPath) || !path.isAbsolute(input.outputPath)) {
@@ -75,6 +120,10 @@ export async function createRepoSnapshot(input: RepoSnapshotInput,
   }
   if (input.paths.some(value => typeof value !== 'string' || !validGitPath(value) || sensitiveName(value))) {
     throw new Error('Unsafe or sensitive source path rejected');
+  }
+  if (input.idempotencyKey !== undefined &&
+    (!/^[a-f0-9]{64}$/.test(input.idempotencyKey) || !input.expectedCommit)) {
+    throw new Error('Idempotent snapshots require a 64-character lowercase hex key and an exact expectedCommit');
   }
   const root = await realpath(input.repoPath);
   if (!(await stat(root)).isDirectory()) throw new Error('Repository root is not a directory');
@@ -107,6 +156,12 @@ export async function createRepoSnapshot(input: RepoSnapshotInput,
   const caseInsensitive = new Set(names.map(n => n.toLowerCase()));
   if (caseInsensitive.size !== names.length) throw new Error('Case-folded duplicate paths rejected');
 
+  // Scope is explicitly the destination, not a global job ledger. Bind the key
+  // to canonical paths, commit and ordered file set without publishing the key.
+  const requestFingerprint = input.idempotencyKey === undefined ? undefined : sha256(Buffer.from(JSON.stringify([
+    'deskcommand.snapshot-request.v1', input.idempotencyKey, root,
+    path.join(await realpath(path.dirname(target)), path.basename(target)), commit, names,
+  ])));
   const zip = new PizZip();
   const files: Array<{ path: string; sha256: string; byteCount: number }> = [];
   let total = 0;
@@ -126,6 +181,7 @@ export async function createRepoSnapshot(input: RepoSnapshotInput,
   const manifest = {
     format: 'deskcommand.git-object-zip.v1', sourceCommit: commit,
     sourceKind: 'committed-git-objects', files,
+    ...(requestFingerprint ? { requestFingerprint } : {}),
   };
   zip.file(MANIFEST_NAME, JSON.stringify(manifest, null, 2) + '\n',
     { date: FIXED_ZIP_DATE, createFolders: false });
@@ -139,6 +195,30 @@ export async function createRepoSnapshot(input: RepoSnapshotInput,
     throw new Error('Source HEAD changed while snapshot was generated');
   }
   const digest = sha256(archive);
+  const result = (recovered: boolean): RepoSnapshotResult => ({
+    filePath: target, sha256: digest, byteCount: archive.length,
+    sourceCommit: commit, fileCount: files.length, manifestName: MANIFEST_NAME,
+    ...(requestFingerprint ? { requestFingerprint,
+      publicationState: recovered ? 'recovered' as const : 'published' as const } : {}),
+  });
+  // Ordinary collisions remain no-read/no-overwrite errors. An explicit keyed
+  // recovery compares bounded bytes before reserving a fresh ticket. The
+  // atomic link remains the publication authority.
+  try {
+    await lstat(target);
+    if (requestFingerprint && await matchesPublishedArchive(target, archive)) {
+      // Reserve only freshly authorized, regenerated bytes; never return bytes
+      // read from an existing path. The normal resource budgets still apply.
+      if (git(root, ['rev-parse', 'HEAD']).toString('utf8').trim() !== commit) {
+        throw new Error('Source HEAD changed while snapshot recovery was verified');
+      }
+      reserve?.(archive, digest);
+      return result(true);
+    }
+    throw occupiedDestination(commit, digest, archive.length);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+  }
   const release = reserve?.(archive, digest);
   // Publish only a complete exclusively created sibling, never overwrite.
   const temp = target + '.pending-' + randomBytes(16).toString('hex');
@@ -151,15 +231,28 @@ export async function createRepoSnapshot(input: RepoSnapshotInput,
     if (git(root, ['rev-parse', 'HEAD']).toString('utf8').trim() !== commit) {
       throw new Error('Source HEAD changed while snapshot was generated');
     }
-    await link(temp, target);
+    try {
+      await link(temp, target);
+    } catch (error) {
+      // Concurrent publishers can pass the precheck. The atomic link remains
+      // authoritative. Preserve the winner; keep this reservation only if
+      // explicit recovery verifies the exact already-published bytes.
+      if ((error as NodeJS.ErrnoException).code === 'EEXIST') {
+        if (requestFingerprint && await matchesPublishedArchive(target, archive)) {
+          if (git(root, ['rev-parse', 'HEAD']).toString('utf8').trim() !== commit) {
+            throw new Error('Source HEAD changed while snapshot recovery was verified');
+          }
+          return result(true);
+        }
+        throw occupiedDestination(commit, digest, archive.length);
+      }
+      throw error;
+    }
   } catch (error) {
     release?.();
     throw error;
   } finally {
     if (ownedTemp) await unlink(temp).catch(() => {});
   }
-  return {
-    filePath: target, sha256: digest, byteCount: archive.length,
-    sourceCommit: commit, fileCount: files.length, manifestName: MANIFEST_NAME,
-  };
+  return result(false);
 }

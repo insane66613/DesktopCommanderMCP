@@ -736,7 +736,11 @@ server.setRequestHandler(ListToolsRequestSchema, async () => {
                         Requires exact absolute repoPath and outputPath, plus an explicit
                         list of committed relative paths. Refuses dirty checkouts,
                         symlinks, submodules, path traversal, likely secret filenames,
-                        unexpected Git commit, and output overwrite. These filename
+                        unexpected Git commit, and output overwrite. Optional idempotencyKey (64 lowercase
+                        hex characters, expectedCommit required) binds the immutable archive to the
+                        destination and exact request. A verified matching archive may be recovered
+                        with a fresh resource ticket; conflicting bytes never overwritten. This is
+                        destination-scoped, not a global request ledger. These filename
                         checks do not establish that ordinary source files contain no
                         embedded credentials. Keep output outside the repository.
                         ${PATH_GUIDANCE}
@@ -758,7 +762,7 @@ server.setRequestHandler(ListToolsRequestSchema, async () => {
             },
             {
                 name: "stage_repo_patch",
-                description: "Stage a verified UTF-8 unified Git patch in a NEW detached worktree without changing the source checkout or publishing code. Requires exact base commit, branch, patch SHA-256, explicit file allowlist and an unused stagingPath. Rejects dirty/stale source, symlinks, binary changes and path conflicts. Stage output requires independent tests and review before integration.",
+                description: "Stage a verified UTF-8 unified Git patch in a NEW detached worktree without changing the source checkout or publishing code. Requires exact base commit, branch, patch SHA-256, explicit file allowlist and an unused stagingPath. New regular non-executable text files require an explicit addedPaths subset of allowedPaths; default is modification-only. Rejects dirty/stale source, symlinks, binary changes and path conflicts. Stage output requires independent tests and review before integration.",
                 inputSchema: zodToJsonSchema(StageRepoPatchArgsSchema),
                 annotations: { title: "Stage Commit-bound Repository Patch", readOnlyHint: false,
                     destructiveHint: false, openWorldHint: false },

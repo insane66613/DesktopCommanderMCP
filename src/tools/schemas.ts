@@ -185,6 +185,7 @@ export const CreateRepoSnapshotArgsSchema = z.object({
   paths: z.array(z.string()).min(1).max(128),
   expectedCommit: z.string().regex(/^[a-fA-F0-9]{40,64}$/).optional(),
   resourceReadLimit: z.union([z.literal(1), z.literal(2)]).optional(),
+  idempotencyKey: z.string().regex(/^[a-f0-9]{64}$/).optional(),
 });
 
 export const InspectRepoIdentityArgsSchema = z.object({
@@ -250,6 +251,7 @@ export const StageRepoPatchArgsSchema = z.object({
   expectedBranch: z.string().min(1),
   expectedPatchSha256: z.string().regex(/^[a-fA-F0-9]{64}$/),
   allowedPaths: z.array(z.string()).min(1).max(64),
+  addedPaths: z.array(z.string()).max(64).optional(),
 });
 
 // PDF modification schemas - exported for reuse

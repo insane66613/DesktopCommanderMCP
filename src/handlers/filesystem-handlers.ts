@@ -754,6 +754,7 @@ export async function handleCreateRepoSnapshot(args: unknown): Promise<ServerRes
         let resource: ReturnType<typeof retainNativeSnapshotBytes> | undefined;
         const snapshot = await createRepoSnapshot({
             repoPath, outputPath, paths: parsed.paths, expectedCommit: parsed.expectedCommit,
+            idempotencyKey: parsed.idempotencyKey,
         }, (archive, digest) => {
             const ticket = retainNativeSnapshotBytes(path.basename(outputPath), archive, digest, parsed.resourceReadLimit);
             resource = ticket;

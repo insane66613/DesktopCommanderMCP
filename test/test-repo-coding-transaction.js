@@ -95,6 +95,35 @@ try {
         'Rejected mode patch must not create a worktree: ' + name);
     }
   }
+  const addition = name => `diff --git a/${name} b/${name}\nnew file mode 100644\n--- /dev/null\n+++ b/${name}\n@@ -0,0 +1 @@\n+hello\n`;
+  async function additionRequest(label, contents, names, addedPaths, reject) {
+    const bytes = Buffer.from(contents);
+    await fs.writeFile(patchPath, bytes);
+    const target = path.join(base, 'add-' + label);
+    const call = () => stageRepoPatch({ ...request, stagingPath: target,
+      expectedPatchSha256: sha256(bytes), allowedPaths: names, addedPaths });
+    if (reject) {
+      await assert.rejects(call, reject);
+      assert.equal(await fs.stat(target).catch(() => null), null);
+      return;
+    }
+    return call();
+  }
+  const newName = 'src/new.ts';
+  await additionRequest('default', addition(newName), [newName], undefined, /authorization/);
+  await additionRequest('wrong-mode', addition(newName).replace('100644', '100755'), [newName], [newName], /mode/);
+  await additionRequest('extra', addition(newName), [newName], ['src/other.ts'], /subset/);
+  await additionRequest('existing', addition('src/main.ts'), ['src/main.ts'], ['src/main.ts'], /collides/);
+  await additionRequest('case', addition('SRC/new.ts'), ['SRC/new.ts'], ['SRC/new.ts'], /parent/);
+  await additionRequest('trailing-dot', addition('src/new.ts.'), ['src/new.ts.'], ['src/new.ts.'], /safe/);
+  await additionRequest('git', addition('.git/config'), ['.git/config'], ['.git/config'], /safe/);
+  await additionRequest('prefix', addition('new') + addition('new/file'), ['new','new/file'], ['new','new/file'], /prefix/);
+  await additionRequest('parent-case', addition('New/a') + addition('new/b'), ['New/a','new/b'], ['New/a','new/b'], /parent conflict/);
+  await additionRequest('mismatch', addition(newName).replace('+++ b/src/new.ts', '+++ b/src/other.ts'), [newName], [newName], /header/);
+  const mixed = await additionRequest('mixed', patch.toString('utf8') + addition(newName), ['src/main.ts',newName], [newName]);
+  assert.deepEqual(mixed.addedPaths,[newName]);
+  assert.equal((await fs.readFile(path.join(mixed.stagedWorktree,newName),'utf8')).replaceAll('\r\n','\n'),'hello\n');
+  assert.equal(await fs.stat(path.join(repo,newName)).catch(()=>null),null);
   assert.equal((await inspectRepoIdentity(repo)).clean, true);
   console.log('PASS repo coding transaction: identity, commit, branch, SHA, paths, mode-change refusal, staged diff, source isolation, dirty-state rejection');
 } finally {
