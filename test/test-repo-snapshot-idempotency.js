@@ -56,12 +56,36 @@ try {
   assert.notEqual(results[0].requestFingerprint, first.requestFingerprint);
   assert.equal(reserved - released, 4);
   assert.equal((await fs.readdir(base)).filter(n=>n.includes('.pending-')).length, 0);
-  // An occupied symlink must never be recovered, even when its destination contains exact bytes.
-  if(process.platform !== 'win32') {
-    const actual = concurrent.outputPath;
-    await fs.rename(actual, actual+'.saved'); await fs.symlink(actual+'.saved',actual);
-    await assert.rejects(()=>createRepoSnapshot(concurrent,reserve), {code:'EEXIST'});
+
+  // Reject occupied Windows file symlinks/reparse links even when their
+  // destination contains exact, authorized ZIP bytes. The Windows test host
+  // must support file symlinks; permission failure is a verification HOLD.
+  const fileLink = path.join(base, 'symlink.zip');
+  await fs.symlink(concurrent.outputPath, fileLink, 'file');
+  const beforeLinkReservations = reserved;
+  await assert.rejects(() => createRepoSnapshot({...concurrent, outputPath:fileLink}, reserve), {code:'EEXIST'});
+  assert.equal(reserved, beforeLinkReservations, 'symlink rejection must not retain resource tickets');
+  assert.equal((await fs.lstat(fileLink)).isSymbolicLink(), true);
+  // Reject an output directory junction/symlink before publication.
+  const realFolder = path.join(base, 'real-folder');
+  const aliasFolder = path.join(base, 'alias-folder');
+  await fs.mkdir(realFolder); await fs.symlink(realFolder, aliasFolder, 'junction');
+  await assert.rejects(() => createRepoSnapshot({...concurrent, outputPath:path.join(aliasFolder, 'indirect.zip')}, reserve), /parent redirect rejected/);
+  assert.equal(reserved, beforeLinkReservations);
+  // Measure the actual Windows inode/device facts used to validate handles.
+  const handle = await fs.open(concurrent.outputPath,'r');
+  try {
+    const a = await fs.lstat(concurrent.outputPath), b = await handle.stat();
+    assert.ok(a.isFile() && !a.isSymbolicLink());
+    assert.equal(a.dev,b.dev); assert.equal(a.ino,b.ino);
+    if (process.platform === 'win32') assert.ok(a.ino > 0, 'Windows file identity must not be zero');
+  } finally { await handle.close(); }
+  // Reject names differently interpreted by Windows or the Python consumer,
+  // even before Git checks whether they are committed.
+  for (const bad of ['COM¹.txt','LPT².log','e\u0301.txt','control\x7f.txt','.git/config','CON.txt','dir./file','folder ','A/B','A/b']) {
+    await assert.rejects(() => createRepoSnapshot({...concurrent,paths:[bad]},reserve), /Unsafe or sensitive|not committed/);
   }
+  await assert.rejects(() => createRepoSnapshot({...concurrent,paths:['A','A/b']},reserve), /prefix source path conflict/);
   // Recovery must still enforce source authorization and clean current HEAD.
   await fs.writeFile(path.join(repo,'a.ts'),'dirty');
   await assert.rejects(()=>createRepoSnapshot(concurrent,reserve), /not clean/);

@@ -4,6 +4,7 @@ import { constants } from 'node:fs';
 import { open, realpath, stat, lstat, unlink, link } from 'node:fs/promises';
 import path from 'node:path';
 import PizZip from 'pizzip';
+import { isSafeRepoSourcePath } from './repo-coding-transaction.js';
 
 const MAX_SOURCE_BYTES = 20 * 1024 * 1024;
 const MAX_ARCHIVE_BYTES = 16 * 1024 * 1024;
@@ -38,15 +39,10 @@ function git(repo: string, args: string[], maxBuffer = 24 * 1024 * 1024): Buffer
 }
 
 function validGitPath(value: string): boolean {
-  return value.length > 0
-    && !value.includes('\\')
-    && !value.includes('\0')
-    && !/[<>:"|?*\x00-\x1f]/.test(value)
-    && !value.startsWith('/')
-    && !value.endsWith('/')
-    && value.split('/').every(part => part !== '' && part !== '.' && part !== '..'
-      && !/[. ]$/.test(part)
-      && !/^(CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(?:\.|$)/i.test(part))
+  // Producer, patch staging and the Python ZIP consumer must accept the same
+  // portable filename language. This also rules out Windows device aliases,
+  // decomposed Unicode and DEL, which the older producer allowed.
+  return isSafeRepoSourcePath(value)
     && value.toLowerCase() !== MANIFEST_NAME.toLowerCase();
 }
 
@@ -92,7 +88,12 @@ async function matchesPublishedArchive(target: string, archive: Buffer): Promise
     && a.mtimeMs === b.mtimeMs && a.ctimeMs === b.ctimeMs;
   try {
     const before = await lstat(target);
-    if (!before.isFile() || before.size !== archive.length) return false;
+    if (!before.isFile() || before.isSymbolicLink() || before.size !== archive.length) return false;
+    // lstat detects stable reparse links, realpath detects a retargeted path.
+    // Compare both before and after the opened handle's exact bytes.
+    const initialResolved = await realpath(target);
+    if (process.platform === 'win32' ? initialResolved.toLowerCase() !== target.toLowerCase()
+      : initialResolved !== target) return false;
     const handle = await open(target, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0));
     try {
       const opened = await handle.stat();
@@ -104,8 +105,12 @@ async function matchesPublishedArchive(target: string, archive: Buffer): Promise
         if (!bytesRead) return false;
         offset += bytesRead;
       }
-      return bytes.equals(archive) && sameFile(opened, await handle.stat())
-        && sameFile(opened, await lstat(target));
+      if (!bytes.equals(archive) || !sameFile(opened, await handle.stat())) return false;
+      const finalPath = await lstat(target);
+      if (!finalPath.isFile() || finalPath.isSymbolicLink() || !sameFile(opened, finalPath)) return false;
+      const finalResolved = await realpath(target);
+      return process.platform === 'win32' ? finalResolved.toLowerCase() === target.toLowerCase()
+        : finalResolved === target;
     } finally { await handle.close(); }
   } catch { return false; }
 }
@@ -132,6 +137,14 @@ export async function createRepoSnapshot(input: RepoSnapshotInput,
     throw new Error('repoPath must refer to the exact Git worktree root');
   }
   const target = path.resolve(input.outputPath);
+  // Never publish or recover through a directory junction or symlink. This
+  // reduces path-retargeting uncertainty on Windows, where O_NOFOLLOW is absent.
+  const realParent = await realpath(path.dirname(target));
+  const canonicalOutput = path.join(realParent, path.basename(target));
+  if (process.platform === 'win32' ? canonicalOutput.toLowerCase() !== target.toLowerCase()
+    : canonicalOutput !== target) {
+    throw new Error('Snapshot output parent redirect rejected');
+  }
   if (isWithin(root.toLowerCase(), target.toLowerCase())) {
     throw new Error('Snapshot output cannot be written inside the source repository');
   }
@@ -155,6 +168,10 @@ export async function createRepoSnapshot(input: RepoSnapshotInput,
   const names = [...input.paths].sort((a, b) => a.localeCompare(b, 'en'));
   const caseInsensitive = new Set(names.map(n => n.toLowerCase()));
   if (caseInsensitive.size !== names.length) throw new Error('Case-folded duplicate paths rejected');
+  if (names.some(name => names.some(other => name !== other
+    && other.toLowerCase().startsWith(name.toLowerCase() + '/')))) {
+    throw new Error('File/directory-prefix source path conflict rejected');
+  }
 
   // Scope is explicitly the destination, not a global job ledger. Bind the key
   // to canonical paths, commit and ordered file set without publishing the key.
