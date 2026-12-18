@@ -669,7 +669,14 @@ export class RemoteChannel {
                 // undispatchable as one that never published presence. The
                 // health check retries presence while this stays false, which is
                 // the way back.
-                const capabilityWritten = await this.setTransportCapable(true);
+                let capabilityWritten = false;
+                try {
+                    capabilityWritten = await this.setTransportCapable(true);
+                } catch (error: any) {
+                    // An unexpected rejection must enter the same bounded
+                    // DB-only retry path as a reported write failure.
+                    console.error('[DEBUG] Readiness capability write threw:', error?.message);
+                }
                 // A channel may rejoin while the capability write is in flight.
                 // Do not publish an old generation's online status afterward.
                 if (this.channel !== joinedChannel || this.joinEpoch !== epoch ||
@@ -685,9 +692,19 @@ export class RemoteChannel {
                 // acknowledged. The only open question is the local executor, so ask
                 // that directly - a joined, present device whose executor is dead must
                 // not be advertised either.
-                const statusWritten = capabilityWritten
-                    ? await this.queueStatusWrite(this.localExecutorProbe() ? 'online' : 'offline')
-                    : false;
+                let statusWritten = false;
+                if (capabilityWritten) {
+                    try {
+                        statusWritten = await this.queueStatusWrite(this.localExecutorProbe() ? 'online' : 'offline');
+                    } catch (error: any) {
+                        console.error('[DEBUG] Readiness status write threw:', error?.message);
+                    }
+                }
+                // Revalidate after the final awaited write, including failures.
+                // Otherwise an old join's rejected status can throttle the new
+                // join's DB recovery after SUBSCRIBED reset its retry state.
+                if (this.channel !== joinedChannel || this.joinEpoch !== epoch ||
+                    joinedChannel.state !== 'joined' || this.shuttingDown) return;
                 if (!capabilityWritten || !statusWritten) {
                     console.error('❌ Presence published but the device row could not be updated — not ready');
                     captureRemote('remote_channel_readiness_write_failed', {
