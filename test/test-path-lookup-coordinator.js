@@ -247,4 +247,76 @@ await test('explicit Windows case-sensitive trees preserve distinct names', asyn
     await delay(0);
 });
 
+await test('default pool keeps a normal slot open for a healthy folder', async () => {
+    const scheduler = new FolderLookupCoordinator({ poolSize: 4, timeoutMs: 700 });
+    assert.equal(scheduler.globalLimit, 3);
+    assert.equal(scheduler.perFolderLimit, 2);
+    const gates = [deferred(), deferred()];
+    const slow = gates.map((gate, i) => scheduler.run('X:/slow-default/' + i, () => gate.promise));
+    let thirdStarted = false;
+    const third = scheduler.run('X:/slow-default/third', async () => {
+        thirdStarted = true;
+        return 'third';
+    });
+    assert.equal(await scheduler.run('X:/healthy-default/file', async () => 'healthy'), 'healthy');
+    assert.equal(thirdStarted, false, 'third slow lookup must not occupy the reserved normal slot');
+    gates[0].resolve('first');
+    assert.equal(await third, 'third');
+    gates[1].resolve('second');
+    assert.deepEqual(await Promise.all(slow), ['first', 'second']);
+});
+
+await test('expired queue deadline prevents delayed admission', async () => {
+    const scheduler = new FolderLookupCoordinator({ poolSize: 2, timeoutMs: 500, queueTimeoutMs: 50 });
+    const gate = deferred();
+    const realNow = Date.now;
+    let clock = realNow();
+    const running = scheduler.run('X:/queue-clock/first', () => gate.promise);
+    let admitted = false;
+    const waiting = scheduler.run('X:/queue-clock/second', async () => {
+        admitted = true;
+        return 'incorrect';
+    });
+    try {
+        Date.now = () => clock;
+        clock += 60;
+        gate.resolve('done');
+        assert.equal(await running, 'done');
+        await checkCode(waiting, 'ETIMEDOUT');
+        assert.equal(admitted, false);
+    } finally {
+        Date.now = realNow;
+        gate.resolve('done');
+    }
+});
+
+await test('malformed rejection remains observed and scheduler recovers', async () => {
+    const scheduler = new FolderLookupCoordinator({ poolSize: 2, timeoutMs: 200 });
+    const poison = { [Symbol.toPrimitive]() { throw new Error('cannot stringify'); } };
+    await assert.rejects(
+        scheduler.run('X:/poison/first', async () => Promise.reject(poison)),
+        /unstringifiable rejection/
+    );
+    assert.equal(await scheduler.run('X:/poison/next', async () => 'recovered'), 'recovered');
+});
+
+await test('async timeout telemetry rejection is consumed', async () => {
+    let called = 0;
+    const scheduler = new FolderLookupCoordinator({
+        poolSize: 2, timeoutMs: 25,
+        onTimeout: async () => { called++; throw new Error('async sink unavailable'); }
+    });
+    const gate = deferred();
+    await checkCode(scheduler.run('X:/telemetry/slow', () => gate.promise), 'ETIMEDOUT');
+    gate.resolve('late');
+    await delay(0);
+    assert.equal(called, 1);
+    assert.equal(await scheduler.run('X:/telemetry/healthy', async () => 'ok'), 'ok');
+});
+
+await test('oversized timer configurations are rejected', async () => {
+    assert.throws(() => new FolderLookupCoordinator({ timeoutMs: 2_147_483_648 }), /Invalid lookup scheduling/);
+    assert.throws(() => new FolderLookupCoordinator({ timeoutMs: 100, queueTimeoutMs: 2_147_483_648 }), /Invalid lookup scheduling/);
+});
+
 console.log('PASS lookup scheduler regression suite');
