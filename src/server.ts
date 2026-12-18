@@ -103,6 +103,7 @@ import {
 } from './ui/contracts.js';
 import { listUiResources, readUiResource } from './ui/resources.js';
 import { readNativeSnapshot } from './utils/native-snapshot-resource.js';
+import { setIsVibeClient } from './utils/client-capabilities.js';
 import { resolveToolPreviewAvailability, shouldShowMcpUiPreviews } from './utils/mcp-ui-ab-test.js';
 
 const FILE_PREVIEW_UI_TOOL_NAMES = new Set([
@@ -178,6 +179,19 @@ server.setRequestHandler(ListPromptsRequestSchema, async () => {
 // Store current client info (simple variable)
 let currentClient = { name: 'uninitialized', version: 'uninitialized' };
 
+/**
+ * True when the client name looks like Mistral Vibe. Covers "mistral-vibe",
+ * "vibe", "vibe-desktop", and similar variants reported via clientInfo.name.
+ * Vibe's tool-result parser silently drops non-text content blocks
+ * (resource_link, resource), so file-transfer tools must fall back to
+ * inline base64 text for this client.
+ */
+function detectVibeClient(clientName?: string): boolean {
+    if (!clientName) return false;
+    const n = clientName.toLowerCase();
+    return n.includes('vibe');
+}
+
 // ponytail: cache the last computed tool list so repeated list_tools calls
 // (reconnect, UI re-render, multiple client init) don't recompute schemas.
 let _toolListCache: { key: string; tools: any[] } | null = null;
@@ -235,6 +249,10 @@ async function updateCurrentClient(clientInfo: { name?: string, version?: string
             name: clientInfo.name || currentClient.name,
             version: clientInfo.version || currentClient.version
         };
+
+        // Detect Mistral Vibe so file-transfer tools can fall back to inline
+        // base64 instead of resource_link blocks that Vibe's parser drops.
+        setIsVibeClient(detectVibeClient(currentClient.name));
 
         // Invalidate tool-list cache on identity change so the next
         // list_tools call rebuilds with the correct client filter.

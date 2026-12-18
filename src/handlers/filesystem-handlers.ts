@@ -56,7 +56,8 @@ import { createRepoSnapshot } from '../utils/repo-snapshot.js';
 import { inspectRepoIdentity, stageRepoPatch } from '../utils/repo-coding-transaction.js';
 import { inspectSourceBatch, summarizeTestLog } from '../utils/coding-inspection.js';
 import { queryContextIndex } from '../utils/context-intelligence.js';
-import { retainNativeSnapshotBytes, releaseNativeSnapshot } from '../utils/native-snapshot-resource.js';
+import { retainNativeSnapshotBytes, releaseNativeSnapshot, readNativeSnapshot } from '../utils/native-snapshot-resource.js';
+import { isVibeClient } from '../utils/client-capabilities.js';
 import {
     stageBinaryArtifact, getBinaryArtifactChunk, closeBinaryArtifact,
 } from '../utils/disk-backed-transfer.js';
@@ -701,6 +702,24 @@ export async function handleGetBinaryArtifactChunk(args: unknown): Promise<Serve
         const parsed = GetBinaryArtifactChunkArgsSchema.parse(args);
         const result = await getBinaryArtifactChunk(parsed);
         const { resource, ...details } = result;
+
+        // Mistral Vibe's tool-result parser silently drops resource_link content
+        // blocks, so for Vibe clients we inline the chunk as base64 text instead.
+        if (isVibeClient) {
+            const snap = readNativeSnapshot(resource.uri);
+            const base64 = snap?.contents?.[0]?.blob;
+            if (!base64) throw new Error('Chunk bytes unavailable for inline transfer');
+            return {
+                content: [{
+                    type: 'text',
+                    text: 'Chunk ' + result.chunkIndex + '/' + result.chunkCount
+                        + ' (base64, ' + result.chunkByteCount + ' bytes, SHA-256=' + result.chunkSha256 + '):\n'
+                        + base64,
+                }],
+                structuredContent: { ...details, success: true, transport: 'inline_base64' },
+            };
+        }
+
         return {
             content: [{
                 type: 'resource_link', uri: resource.uri, name: resource.name,
@@ -761,6 +780,22 @@ export async function handleCreateRepoSnapshot(args: unknown): Promise<ServerRes
             return () => { releaseNativeSnapshot(ticket.uri); };
         });
         if (!resource) throw new Error('Native snapshot reservation missing');
+
+        // Mistral Vibe drops resource_link blocks; inline the ZIP as base64 text.
+        if (isVibeClient) {
+            const snap = readNativeSnapshot(resource.uri);
+            const base64 = snap?.contents?.[0]?.blob;
+            if (!base64) throw new Error('Snapshot bytes unavailable for inline transfer');
+            return {
+                content: [{
+                    type: 'text',
+                    text: 'Repository ZIP snapshot (base64, ' + snapshot.byteCount
+                        + ' bytes, SHA-256=' + snapshot.sha256 + '):\n' + base64,
+                }],
+                structuredContent: { ...snapshot, transferMode: 'inline_base64', success: true },
+            };
+        }
+
         const details = {
             ...snapshot,
             transferMode: 'mcp_resource_link',
