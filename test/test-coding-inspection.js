@@ -15,7 +15,10 @@ try {
   git('config', 'user.email', 'test@example.invalid');
   await fs.writeFile(path.join(repo, 'src', 'hello.ts'), 'first\nsecond\nthird\n');
   await fs.writeFile(path.join(repo, '.env'), 'SECRET=1\n');
-  git('add', 'src/hello.ts', '.env');
+  git('config', 'core.autocrlf', 'false');
+  const evidenceText = '/* fixture */\r\nexport async function locateMe(value) {\r\n  return value;\r\n}\r\nfunction duplicate() {}\nfunction duplicate() {}\n';
+  await fs.writeFile(path.join(repo, 'src', 'evidence.ts'), evidenceText);
+  git('add', 'src/hello.ts', 'src/evidence.ts', '.env');
   git('commit', '-qm', 'fixture');
   const expectedCommit = git('rev-parse', 'HEAD');
   const input = { repoPath: repo, expectedCommit,
@@ -51,6 +54,39 @@ try {
   await assert.rejects(() => inspectSourceBatch({ ...input, maxTotalBytes: 512,
     requests: [{ path: 'src/hello.ts', startLine: 0, endLine: 1 }] }), /slice/);
   await assert.rejects(() => inspectSourceBatch({ ...input, maxEstimatedTokens: 1 }), /Estimated source tokens/);
+  // Exact UTF-8 slices retain original CRLF and final line terminators.
+  const evidenceRequest = { path: 'src/evidence.ts', startLine: 2, endLine: 3 };
+  const exact = await inspectSourceBatch({ ...input, sourceEncoding: 'exact_utf8', requests: [evidenceRequest] });
+  const expectedBytes = Buffer.from('export async function locateMe(value) {\r\n  return value;\r\n');
+  assert.equal(exact.files[0].content, expectedBytes.toString());
+  assert.equal(exact.files[0].returnedBytes, expectedBytes.length);
+  assert.equal(exact.files[0].byteStart, Buffer.byteLength('/* fixture */\r\n'));
+  assert.equal(exact.files[0].byteEndExclusive, exact.files[0].byteStart + expectedBytes.length);
+  assert.equal(exact.files[0].contentEncoding, 'exact_utf8');
+  const located = await inspectSourceBatch({ ...input, sourceEncoding: 'exact_utf8',
+    requests: [{ kind: 'symbol', path: 'src/evidence.ts', symbol: 'locateMe', followingLines: 1 }] });
+  assert.equal(located.files[0].content, exact.files[0].content);
+  assert.equal(located.files[0].selectedSha256, exact.files[0].selectedSha256);
+  assert.equal(located.files[0].startLine, 2);
+  assert.equal(located.files[0].sourceSymbol, 'locateMe');
+  const noContent = await inspectSourceBatch({ ...input, sourceEncoding: 'exact_utf8',
+    requests: [{ ...evidenceRequest, knownSelectedSha256: exact.files[0].selectedSha256 }] });
+  assert.equal(noContent.files[0].contentOmitted, true);
+  assert.equal(noContent.files[0].returnedBytes, 0);
+  const normalized = await inspectSourceBatch({ ...input, requests: [evidenceRequest] });
+  assert.equal(normalized.files[0].content, 'export async function locateMe(value) {\n  return value;');
+  assert.notEqual(normalized.files[0].selectedSha256, exact.files[0].selectedSha256);
+  for (const symbol of ['missing', 'duplicate']) {
+    await assert.rejects(() => inspectSourceBatch({ ...input, requests: [
+      { kind: 'symbol', path: 'src/evidence.ts', symbol, followingLines: 0 }
+    ] }), /unique declaration/);
+  }
+  await assert.rejects(() => inspectSourceBatch({ ...input, requests: [
+    { kind: 'symbol', path: 'src/evidence.ts', symbol: 'locateMe', followingLines: 500 }
+  ] }), /followingLines/);
+  await assert.rejects(() => inspectSourceBatch({ ...input, sourceEncoding: 'exact_utf8',
+    requests: [{ kind: 'symbol', path: 'src/evidence.ts', symbol: 'locateMe', followingLines: 20 }]
+  }), /line count/);
   const logPath = path.join(dir, 'test.log');
   await fs.writeFile(logPath, 'TAP version 13\nnot ok 2 - failed case\n# pass 3\n# fail 1\n# skipped 2\n');
   const summary = await summarizeTestLog({ path: logPath, exitCode: 1 });

@@ -19,6 +19,7 @@ const SCHEME = 'mcp-file:';
 const HOST = 'files';
 
 interface Entry {
+  mimeType: string;
   bytes: Buffer;
   size: number;
   hash: string;
@@ -43,7 +44,9 @@ function expire(now = Date.now()): void {
 }
 
 function validName(name: string): boolean {
-  return name.length > 0 && name.length <= 160 && name.toLowerCase().endsWith('.zip')
+  return name.length > 0 && name.length <= 160
+    && (name.toLowerCase().endsWith('.zip')
+      || /^chunk-[a-f0-9]{12}-[0-9]{6}\.part$/.test(name))
     && !/[\\/\0\x00-\x1f<>:"|?*]/.test(name)
     && name !== '.' && name !== '..';
 }
@@ -96,10 +99,11 @@ export function retainNativeSnapshotBytes(
   const token = randomBytes(32).toString('hex');
   const uri = `mcp-file://files/${token}/${encodeURIComponent(name)}`;
   retained.set(token, {
+    mimeType: name.endsWith('.part') ? 'application/octet-stream' : 'application/zip',
     bytes: buffer, size: buffer.length, hash: actualSha256, name,
     expiresAt: Date.now() + TTL_MS, reads: 0, readLimit,
   });
-  return { uri, name, mimeType: 'application/zip', size: buffer.length };
+  return { uri, name, mimeType: name.endsWith('.part') ? 'application/octet-stream' : 'application/zip', size: buffer.length };
 }
 
 export function releaseNativeSnapshot(uri: string): boolean {
@@ -126,7 +130,7 @@ export function readNativeSnapshot(uri: string): {
   // Base64 is required by MCP's resource blob wire format. It is never
   // put in a tools/call result or in the model's context.
   return {
-    contents: [{ uri, mimeType: 'application/zip', blob: entry.bytes.toString('base64') }],
+    contents: [{ uri, mimeType: entry.mimeType, blob: entry.bytes.toString('base64') }],
   };
 }
 

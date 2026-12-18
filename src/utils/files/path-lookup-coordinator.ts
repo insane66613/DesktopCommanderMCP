@@ -13,7 +13,7 @@ export interface LookupCoordinatorOptions {
     maxQueuedPerFolder?: number;
     /** Explicit Windows case-sensitive directories; compare names exactly beneath them. */
     caseSensitiveRoots?: string[];
-    onTimeout?: (requestedPath: string) => void;
+    onTimeout?: (requestedPath: string) => void | Promise<void>;
 }
 
 type LookupTask = {
@@ -23,6 +23,7 @@ type LookupTask = {
     resolve: (value: unknown) => void;
     reject: (error: Error) => void;
     queueTimer?: ReturnType<typeof setTimeout>;
+    queueDeadline: number;
 };
 
 function lookupKey(value: string, caseSensitiveRoots: readonly string[]): string {
@@ -43,6 +44,12 @@ function timeoutError(p: string, waiting: boolean): Error {
     const error = new Error(`Path validation failed for path: ${p} (${waiting ? 'queue wait' : 'filesystem lookup'} timed out)`);
     return Object.assign(error, { code: 'ETIMEDOUT' });
 }
+function normalizeLookupError(error: unknown): Error {
+    if (error instanceof Error) return error;
+    try { return new Error(String(error)); }
+    catch { return new Error('Path lookup failed with an unstringifiable rejection'); }
+}
+
 export class FolderLookupCoordinator {
     readonly globalLimit: number;
     readonly perFolderLimit: number;
@@ -51,7 +58,7 @@ export class FolderLookupCoordinator {
     readonly maxQueuedPerFolder: number;
     private readonly timeoutMs: number;
     private readonly queueTimeoutMs: number;
-    private readonly onTimeout?: (requestedPath: string) => void;
+    private readonly onTimeout?: (requestedPath: string) => void | Promise<void>;
     private readonly caseSensitiveRoots: readonly string[];
     private readonly queued: LookupTask[] = [];
     private readonly activeRoots = new Set<string>();
@@ -68,17 +75,22 @@ export class FolderLookupCoordinator {
         // additional recovery lookup on pools larger than two threads.
         // This is an opportunistic lane, not guaranteed native isolation.
         this.recoveryLimit = poolSize > 2 ? poolSize : this.globalLimit;
-        this.perFolderLimit = Math.min(4, this.globalLimit);
+        // Preserve one normal slot for a different folder whenever possible.
+        // A timed-out native task still retains its slot until actual settlement.
+        this.perFolderLimit = Math.min(4, Math.max(1, this.globalLimit - 1));
         this.maxQueued = options.maxQueued ?? 128;
         this.maxQueuedPerFolder = options.maxQueuedPerFolder ?? 16;
         const configuredRoots = options.caseSensitiveRoots ??
             (process.env.DESKCOMMAND_CASE_SENSITIVE_ROOTS ?? '').split(';').filter(Boolean);
         this.caseSensitiveRoots = configuredRoots.map(root => lookupKey(root, []));
+        // Node.js timers cannot represent delays above a signed 32-bit value.
+        const maxTimerMs = 2_147_483_647;
         if (!Number.isInteger(this.maxQueued) || this.maxQueued < 1 ||
             !Number.isInteger(this.maxQueuedPerFolder) || this.maxQueuedPerFolder < 1 ||
-            !Number.isFinite(options.timeoutMs) || options.timeoutMs <= 0 ||
+            !Number.isFinite(options.timeoutMs) || options.timeoutMs <= 0 || options.timeoutMs > maxTimerMs ||
             !Number.isFinite(options.queueTimeoutMs ?? options.timeoutMs) ||
-            (options.queueTimeoutMs ?? options.timeoutMs) <= 0) {
+            (options.queueTimeoutMs ?? options.timeoutMs) <= 0 ||
+            (options.queueTimeoutMs ?? options.timeoutMs) > maxTimerMs) {
             throw new Error('Invalid lookup scheduling limits');
         }
         this.timeoutMs = options.timeoutMs;
@@ -119,6 +131,7 @@ export class FolderLookupCoordinator {
         return new Promise<T>((resolve, reject) => {
             const task: LookupTask = {
                 key, folder, work,
+                queueDeadline: Date.now() + this.queueTimeoutMs,
                 resolve: value => resolve(value as T), reject
             };
             task.queueTimer = setTimeout(() => {
@@ -137,6 +150,13 @@ export class FolderLookupCoordinator {
     private drain(): void {
         for (let index = 0; index < this.queued.length;) {
             const task = this.queued[index];
+            if (Date.now() >= task.queueDeadline) {
+                this.queued.splice(index, 1);
+                clearTimeout(task.queueTimer);
+                this.notifyTimeout(task.key);
+                task.reject(timeoutError(task.key, true));
+                continue;
+            }
             if (this.isStalled(task.key)) {
                 this.queued.splice(index, 1);
                 clearTimeout(task.queueTimer);
@@ -166,8 +186,10 @@ export class FolderLookupCoordinator {
     }
     private notifyTimeout(requestedPath: string): void {
         // Observability must never break the scheduler's timeout bookkeeping.
-        try { this.onTimeout?.(requestedPath); }
-        catch { /* Best-effort telemetry only. */ }
+        try {
+            const result = this.onTimeout?.(requestedPath);
+            if (result) void Promise.resolve(result).catch(() => { /* Best-effort telemetry. */ });
+        } catch { /* Best-effort telemetry only. */ }
     }
 
     private start(task: LookupTask, folderActive: number): void {
@@ -201,7 +223,7 @@ export class FolderLookupCoordinator {
             error => {
                 if (!callerSettled) {
                     callerSettled = true;
-                    task.reject(error instanceof Error ? error : new Error(String(error)));
+                    task.reject(normalizeLookupError(error));
                 }
             }
         ).finally(() => {
@@ -218,6 +240,13 @@ export class FolderLookupCoordinator {
                 else this.stalled.delete(task.key);
             }
             this.drain();
+        }).catch(error => {
+            // A settlement handler or cleanup failure must not become an
+            // unobserved rejection or leave a still-pending caller behind.
+            if (!callerSettled) {
+                callerSettled = true;
+                task.reject(normalizeLookupError(error));
+            }
         });
     }
 }

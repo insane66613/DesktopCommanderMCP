@@ -29,6 +29,13 @@ async function runTests() {
     await assert.rejects(writeFile(path.join(escapedLink, 'new.txt'), 'secret'), /Path not allowed/);
     await assert.rejects(fs.stat(escapedTarget), { code: 'ENOENT' });
     assert.equal(await validatePath(path.join(safeLink, 'new.txt')), path.join(safeTarget, 'new.txt'));
+    // Missing descendants remain creatable when an authorized ancestor exists.
+    const nested = path.join(allowed, 'new-directory', 'nested', 'new.txt');
+    assert.equal(await validatePath(nested), nested);
+    // An existing regular file is not a valid parent directory.
+    const ordinaryFile = path.join(allowed, 'ordinary-file');
+    await fs.writeFile(ordinaryFile, 'file');
+    await assert.rejects(validatePath(path.join(ordinaryFile, 'child.txt')), /ENOTDIR|not a directory|Failed to resolve symlink|No usable parent directory/i);
     await fs.mkdir(safeTarget);
     await writeFile(path.join(safeLink, 'new.txt'), 'allowed');
     assert.equal(await fs.readFile(path.join(safeTarget, 'new.txt'), 'utf8'), 'allowed');

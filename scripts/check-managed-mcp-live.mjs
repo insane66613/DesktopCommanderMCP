@@ -48,6 +48,10 @@ const expected = new Set([
   'get_recent_tool_calls', 'give_feedback_to_desktop_commander', 'get_prompts',
   'inspect_repo_identity', 'stage_repo_patch', 'inspect_source_batch',
   'summarize_test_log', 'get_coding_efficiency',
+  // Native PR96 b05 adds five tool capabilities beyond the original 35.
+  // An outdated discovery canary is a false negative, not a release defect.
+  'stage_binary_artifact', 'get_binary_artifact_chunk', 'close_binary_artifact',
+  'read_response_evidence_page', 'query_context_index',
 ]);
 
 function localMcpUrl(raw) {

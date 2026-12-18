@@ -1,4 +1,7 @@
 import { configManager, ServerConfig } from '../config-manager.js';
+import { getCommandPerformanceMetrics } from './improved-process-tools.js';
+import { uiPreviewReadCircuitBreaker } from '../utils/ui-preview-read-guard.js';
+import { getImmutableBlobCacheMetrics } from '../utils/coding-inspection.js';
 import { GetConfigArgsSchema, SetConfigValueArgsSchema } from './schemas.js';
 import { getSystemInfo } from '../utils/system-info.js';
 import { currentClient } from '../server.js';
@@ -217,6 +220,11 @@ export async function getConfig(args?: unknown) {
             availableShells,
           },
           entries,
+          performance: {
+            command: getCommandPerformanceMetrics(),
+            uiReplay: uiPreviewReadCircuitBreaker.metrics(),
+            immutableGitCache: getImmutableBlobCacheMetrics(),
+          },
         },
       };
     }
@@ -408,6 +416,23 @@ export async function setConfigValue(args: unknown) {
               }],
               isError: true
             };
+          }
+        } else if (Object.prototype.hasOwnProperty.call({
+          commandDeduplicationMs: [0, 60000],
+          commandLaunchWindowMs: [1, 300000],
+          commandLaunchWindowLimit: [1, 10000],
+          requestStormBurstLimit: [1, 10000],
+          requestStormWindowMs: [1, 60000],
+          requestStormQuietPeriodMs: [0, 60000],
+        }, parsed.data.key)) {
+          const bounds: Record<string, [number, number]> = {
+            commandDeduplicationMs: [0, 60000], commandLaunchWindowMs: [1, 300000],
+            commandLaunchWindowLimit: [1, 10000], requestStormBurstLimit: [1, 10000],
+            requestStormWindowMs: [1, 60000], requestStormQuietPeriodMs: [0, 60000],
+          };
+          const [lower, upper] = bounds[parsed.data.key];
+          if (valueToStore < lower || valueToStore > upper) {
+            return { content: [{ type: 'text', text: 'Value for '+parsed.data.key+' must be between '+lower+' and '+upper+'.' }], isError: true };
           }
         } else if (valueToStore <= 0) {
           return {

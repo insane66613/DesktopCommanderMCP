@@ -158,18 +158,16 @@ function expandHome(filepath: string): string {
  */
 async function validateParentDirectories(directoryPath: string): Promise<boolean> {
     const parentDir = path.dirname(directoryPath);
-
-    // Base case: we've reached the root or the same directory (shouldn't happen normally)
-    if (parentDir === directoryPath || parentDir === path.dirname(parentDir)) {
-        return false;
-    }
-
     try {
-        // Check if the parent directory exists
-        await fs.realpath(parentDir);
-        return true;
-    } catch {
-        // Parent doesn't exist, recursively check its parent
+        // The filesystem root itself may be the valid parent.
+        const parent = await fs.stat(parentDir);
+        return parent.isDirectory();
+    } catch (error) {
+        const code = (error as NodeJS.ErrnoException).code;
+        // Missing intermediate directories are allowed for recursive creation.
+        // Permission, I/O, and non-directory errors are not proof of absence.
+        if (code !== 'ENOENT') throw error;
+        if (parentDir === directoryPath) return false;
         return validateParentDirectories(parentDir);
     }
 }
@@ -382,13 +380,12 @@ export async function validatePath(requestedPath: string): Promise<string> {
             await fs.stat(pathForNextCheck);
             return pathForNextCheck;
         } catch (error) {
-            // Path doesn't exist - validate parent directories
-            if (await validateParentDirectories(pathForNextCheck)) {
-                // Return the resolved path if a valid parent exists
-                // This will be used for folder creation and many other file operations
-                return pathForNextCheck;
+            // Only absence is a creatable-path condition. Do not silently
+            // authorize permission failures, I/O errors, or non-directories.
+            if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+            if (!await validateParentDirectories(pathForNextCheck)) {
+                throw new Error(`No usable parent directory for path: ${pathForNextCheck}`);
             }
-            // If no valid parent found, return the resolved path anyway
             return pathForNextCheck;
         }
     };

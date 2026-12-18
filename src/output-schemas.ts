@@ -198,6 +198,37 @@ const REPO_SNAPSHOT_OUTPUT_SCHEMA: JsonSchema = {
   additionalProperties: true,
 };
 
+const SOURCE_SLICE_OUTPUT_SCHEMA: JsonSchema = {
+  type: 'object',
+  required: ['path', 'startLine', 'endLine', 'totalLines', 'blobSha256',
+    'selectedSha256', 'content', 'returnedBytes', 'estimatedTokens',
+    'repeatedRead', 'contentOmitted'],
+  properties: {
+    path: { type: 'string' },
+    startLine: { type: 'integer' }, endLine: { type: 'integer' },
+    totalLines: { type: 'integer' }, blobSha256: { type: 'string', pattern: '^[a-f0-9]{64}$' },
+    selectedSha256: { type: 'string', pattern: '^[a-f0-9]{64}$' },
+    content: { type: 'string' }, returnedBytes: { type: 'integer' },
+    estimatedTokens: { type: 'integer' }, repeatedRead: { type: 'boolean' },
+    contentOmitted: { type: 'boolean' },
+    omissionReason: { type: 'string', enum: ['manifest_only', 'known_hash', 'batch_duplicate'] },
+    contentEncoding: { type: 'string', enum: ['exact_utf8'] },
+    byteStart: { type: 'integer' }, byteEndExclusive: { type: 'integer' },
+    sourceSymbol: { type: 'string' },
+  },
+  additionalProperties: false,
+};
+
+const GRAPH_MATCH_OUTPUT_SCHEMA: JsonSchema = {
+  type: 'object',
+  required: ['id', 'label', 'sourceFile'],
+  properties: {
+    id: { type: 'string' }, label: { type: 'string' },
+    sourceFile: { type: ['string', 'null'] },
+  },
+  additionalProperties: false,
+};
+
 export const OUTPUT_SCHEMAS: Record<string, JsonSchema> = {
   get_config: GET_CONFIG_OUTPUT_SCHEMA,
   get_environment_info: ENVIRONMENT_INFO_OUTPUT_SCHEMA,
@@ -220,6 +251,23 @@ export const OUTPUT_SCHEMAS: Record<string, JsonSchema> = {
   },
   set_config_value: ACTION_RESULT_SCHEMA,
   create_repo_snapshot: REPO_SNAPSHOT_OUTPUT_SCHEMA,
+  stage_binary_artifact: {
+    type: 'object', required: ['success', 'transferId', 'sha256', 'byteCount', 'chunkBytes', 'chunkCount', 'expiresAt', 'transport'],
+    properties: {success:{type:'boolean'}, transferId:{type:'string'}, sha256:{type:'string'},
+      byteCount:{type:'integer'}, chunkBytes:{type:'integer'}, chunkCount:{type:'integer'},
+      expiresAt:{type:'string'}, transport:{type:'string',const:'mcp_resource_link_chunks'}},
+    additionalProperties: true,
+  },
+  get_binary_artifact_chunk: {
+    type: 'object', required: ['success','transferId','sha256','byteCount','chunkIndex','chunkOffset','chunkByteCount','chunkSha256'],
+    properties:{success:{type:'boolean'},transferId:{type:'string'},sha256:{type:'string'},byteCount:{type:'integer'},
+      chunkIndex:{type:'integer'},chunkOffset:{type:'integer'},chunkByteCount:{type:'integer'},chunkSha256:{type:'string'}},
+    additionalProperties: true,
+  },
+  close_binary_artifact: {
+    type:'object', required:['success','closed'], properties:{success:{type:'boolean'},closed:{type:'boolean'}},
+    additionalProperties:true,
+  },
   inspect_repo_identity: {
     type: 'object',
     required: ['repoPath', 'gitDirectory', 'gitCommonDirectory', 'commit', 'branch',
@@ -250,11 +298,57 @@ export const OUTPUT_SCHEMAS: Record<string, JsonSchema> = {
       'estimatedTokens', 'repeatedReads'],
     properties: {
       success: { type: 'boolean' }, sourceCommit: { type: 'string' },
-      sourceKind: { type: 'string' }, files: { type: 'array', items: { type: 'object', additionalProperties: true } },
+      sourceKind: { type: 'string' }, files: { type: 'array', items: SOURCE_SLICE_OUTPUT_SCHEMA },
       returnedBytes: { type: 'integer' }, estimatedTokens: { type: 'integer' },
-      repeatedReads: { type: 'integer' }, actualContextRemaining: { type: 'null' },
+      repeatedReads: { type: 'integer' }, omittedBytes: { type: 'integer' },
+      estimatedTokensMethod: { type: 'string' }, actualContextRemaining: { type: 'null' },
+      requestOffset: { type: 'integer' }, requestCount: { type: 'integer' },
+      nextRequestOffset: { type: ['integer', 'null'] },
+      paginationComplete: { type: 'boolean' },
+      batchFingerprint: { type: 'string', pattern: '^[a-f0-9]{64}$' },
     },
     additionalProperties: true,
+  },
+  read_response_evidence_page: {
+    type: 'object',
+    required: ['success', 'receiptId', 'sourceTool', 'encoding', 'data',
+      'offset', 'returnedBytes', 'totalBytes', 'sha256', 'pageSha256',
+      'nextOffset', 'expiresAt', 'sourceRequestId', 'invocationId',
+      'receiptRequestId', 'executionDeduplicated'],
+    properties: {
+      success: { type: 'boolean', const: true },
+      receiptId: { type: 'string', pattern: '^[A-Za-z0-9_-]{43}$' },
+      sourceTool: { type: 'string', enum: ['read_file', 'read_multiple_files', 'list_directory', 'list_processes', 'list_sessions', 'get_usage_stats', 'get_file_info', 'get_coding_efficiency'] },
+      invocationId: { type: 'string', pattern: '^[a-f0-9]{32}$' },
+      sourceRequestId: { type: 'string', pattern: '^[a-f0-9]{32}$' },
+      receiptRequestId: { type: 'string', pattern: '^[a-f0-9]{32}$' },
+      executionDeduplicated: { type: 'boolean' },
+      encoding: { type: 'string', const: 'base64' }, data: { type: 'string', pattern: '^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$' },
+      offset: { type: 'integer', minimum: 0 }, returnedBytes: { type: 'integer', minimum: 1 },
+      totalBytes: { type: 'integer', minimum: 1 },
+      sha256: { type: 'string', pattern: '^[a-f0-9]{64}$' },
+      pageSha256: { type: 'string', pattern: '^[a-f0-9]{64}$' },
+      nextOffset: { type: ['integer', 'null'], minimum: 0 },
+      expiresAt: { type: 'string', format: 'date-time' },
+    },
+    additionalProperties: false,
+  },
+  query_context_index: {
+    type: 'object',
+    required: ['success', 'mode', 'repository', 'commit', 'graphSha256',
+      'discoveryOnly', 'exactSourceNotReturned'],
+    properties: {
+      success: { type: 'boolean', const: true },
+      mode: { type: 'string', enum: ['graph', 'context'] },
+      repository: { type: 'string' }, commit: { type: 'string' },
+      graphSha256: { type: 'string' }, indexTime: { type: ['string', 'null'] },
+      discoveryOnly: { type: 'boolean', const: true },
+      exactSourceNotReturned: { type: 'boolean', const: true },
+      matches: { type: 'array', items: GRAPH_MATCH_OUTPUT_SCHEMA },
+      context: { type: 'string' }, contextSha256: { type: 'string' },
+      contextStoreManifestSha256: { type: 'string' },
+      contextBytes: { type: 'integer' }, truncated: { type: 'boolean' },
+    }, additionalProperties: true,
   },
   summarize_test_log: {
     type: 'object', required: ['success', 'logBytes', 'logTruncated', 'exitCode',

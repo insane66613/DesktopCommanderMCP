@@ -1,0 +1,16 @@
+import assert from 'node:assert/strict';
+import {ResponseEvidenceStore,composeEvidenceClose} from '../dist/utils/response-evidence.js';
+const store=new ResponseEvidenceStore();
+const proof='T'.repeat(43);
+const ticket=store.put(undefined,'read_file',{content:[{type:'text',text:'evidence'}]},proof);
+assert.equal(store.metrics().entries,1);
+const events=[];
+const fakeServer={onclose:()=>{events.push('old');throw Error('synthetic existing close failure')}};
+composeEvidenceClose(fakeServer,store);
+assert.throws(()=>fakeServer.onclose(),/synthetic existing close failure/);
+assert.deepEqual(events,['old']);
+assert.deepEqual(store.metrics(),{entries:0,bytes:0},'cleanup runs after previous callback failure');
+assert.throws(()=>store.page(undefined,{receiptId:ticket.receiptId,evidenceKey:proof}),/invalid|expired/i);
+assert.throws(()=>fakeServer.onclose(),/synthetic existing close failure/);
+assert.deepEqual(store.metrics(),{entries:0,bytes:0});
+console.log('PASS close listener composes prior cleanup and always clears RAM');

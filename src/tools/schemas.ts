@@ -165,12 +165,27 @@ export const ExportProjectFileArgsSchema = z.object({
   includeContent: z.boolean().optional().default(true),
 });
 
+/** Native MCP resource-link chunks of an exact, pre-hashed local archive. */
+export const StageBinaryArtifactArgsSchema = z.object({
+  path: z.string(),
+  expectedSha256: z.string().regex(/^[a-fA-F0-9]{64}$/),
+  expectedByteCount: z.number().int().min(1).max(512_000_000),
+});
+export const GetBinaryArtifactChunkArgsSchema = z.object({
+  transferId: z.string().regex(/^[a-f0-9]{64}$/),
+  chunkIndex: z.number().int().min(0),
+});
+export const CloseBinaryArtifactArgsSchema = z.object({
+  transferId: z.string().regex(/^[a-f0-9]{64}$/),
+});
+
 export const CreateRepoSnapshotArgsSchema = z.object({
   repoPath: z.string(),
   outputPath: z.string(),
   paths: z.array(z.string()).min(1).max(128),
   expectedCommit: z.string().regex(/^[a-fA-F0-9]{40,64}$/).optional(),
   resourceReadLimit: z.union([z.literal(1), z.literal(2)]).optional(),
+  idempotencyKey: z.string().regex(/^[a-f0-9]{64}$/).optional(),
 });
 
 export const InspectRepoIdentityArgsSchema = z.object({
@@ -180,15 +195,46 @@ export const InspectRepoIdentityArgsSchema = z.object({
 export const InspectSourceBatchArgsSchema = z.object({
   repoPath: z.string(),
   expectedCommit: z.string().regex(/^[a-fA-F0-9]{40,64}$/),
-  requests: z.array(z.object({
-    path: z.string(),
-    startLine: z.number().int().positive(),
-    endLine: z.number().int().positive(),
-    knownSelectedSha256: z.string().regex(/^[a-fA-F0-9]{64}$/).optional(),
-  })).min(1).max(20),
-  responseMode: z.enum(['full', 'compact']).optional(),
+  requests: z.array(z.union([
+    z.object({
+      kind: z.literal('range').optional(),
+      path: z.string(),
+      startLine: z.number().int().positive(),
+      endLine: z.number().int().positive(),
+      knownSelectedSha256: z.string().regex(/^[a-fA-F0-9]{64}$/).optional(),
+    }),
+    z.object({
+      kind: z.literal('symbol'),
+      path: z.string(),
+      symbol: z.string().regex(/^[A-Za-z_$][A-Za-z0-9_$]{0,127}$/),
+      followingLines: z.number().int().min(0).max(499),
+      knownSelectedSha256: z.string().regex(/^[a-fA-F0-9]{64}$/).optional(),
+    }),
+  ])).min(1).max(20),
+  sourceEncoding: z.enum(['normalized', 'exact_utf8']).optional(),
+  // Legacy full text remains default; structured clients should use compact.
+  responseMode: z.enum(['full', 'compact', 'manifest']).optional(),
+  paginateRequests: z.boolean().optional(),
+  dedupeBatchContent: z.boolean().optional(),
+  requestOffset: z.number().int().min(0).max(19).optional(),
+  expectedBatchFingerprint: z.string().regex(/^[a-fA-F0-9]{64}$/).optional(),
   maxTotalBytes: z.number().int().min(512).max(16384).optional(),
   maxEstimatedTokens: z.number().int().min(1).max(4000).optional(),
+});
+
+export const ContextIndexArgsSchema = z.object({
+  repository: z.enum(['deskcommand', 'aigentai', 'notion2api', 'portal']),
+  mode: z.enum(['graph', 'context']),
+  query: z.string().trim().min(2).max(180),
+  maxResults: z.number().int().min(1).max(10).optional(),
+});
+
+export const ReadResponseEvidencePageArgsSchema = z.object({
+  receiptId: z.string().regex(/^[A-Za-z0-9_-]{43}$/),
+  offset: z.number().int().nonnegative().optional(),
+  maxBytes: z.number().int().min(256).max(6144).optional(),
+  expectedSha256: z.string().regex(/^[a-fA-F0-9]{64}$/).optional(),
+  evidenceKey: z.string().regex(/^[A-Za-z0-9_-]{43}$/).optional(),
 });
 
 export const SummarizeTestLogArgsSchema = z.object({
@@ -205,6 +251,7 @@ export const StageRepoPatchArgsSchema = z.object({
   expectedBranch: z.string().min(1),
   expectedPatchSha256: z.string().regex(/^[a-fA-F0-9]{64}$/),
   allowedPaths: z.array(z.string()).min(1).max(64),
+  addedPaths: z.array(z.string()).max(64).optional(),
 });
 
 // PDF modification schemas - exported for reuse
@@ -400,9 +447,14 @@ export const toolArgSchemas: Record<string, z.ZodTypeAny> = {
   receive_file: ReceiveFileArgsSchema,
   export_project_file: ExportProjectFileArgsSchema,
   create_repo_snapshot: CreateRepoSnapshotArgsSchema,
+  stage_binary_artifact: StageBinaryArtifactArgsSchema,
+  get_binary_artifact_chunk: GetBinaryArtifactChunkArgsSchema,
+  close_binary_artifact: CloseBinaryArtifactArgsSchema,
   inspect_repo_identity: InspectRepoIdentityArgsSchema,
   stage_repo_patch: StageRepoPatchArgsSchema,
   inspect_source_batch: InspectSourceBatchArgsSchema,
+  read_response_evidence_page: ReadResponseEvidencePageArgsSchema,
+  query_context_index: ContextIndexArgsSchema,
   summarize_test_log: SummarizeTestLogArgsSchema,
   write_pdf: WritePdfArgsSchema,
   create_directory: CreateDirectoryArgsSchema,

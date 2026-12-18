@@ -33,9 +33,13 @@ import {
     ReceiveFileArgsSchema,
     ExportProjectFileArgsSchema,
     CreateRepoSnapshotArgsSchema,
+    StageBinaryArtifactArgsSchema,
+    GetBinaryArtifactChunkArgsSchema,
+    CloseBinaryArtifactArgsSchema,
     InspectRepoIdentityArgsSchema,
     StageRepoPatchArgsSchema,
     InspectSourceBatchArgsSchema,
+    ContextIndexArgsSchema,
     SummarizeTestLogArgsSchema,
     CreateDirectoryArgsSchema,
     ListDirectoryArgsSchema,
@@ -51,7 +55,12 @@ import { downloadReceivedFile } from '../utils/receive-download.js';
 import { createRepoSnapshot } from '../utils/repo-snapshot.js';
 import { inspectRepoIdentity, stageRepoPatch } from '../utils/repo-coding-transaction.js';
 import { inspectSourceBatch, summarizeTestLog } from '../utils/coding-inspection.js';
-import { retainNativeSnapshotBytes, releaseNativeSnapshot } from '../utils/native-snapshot-resource.js';
+import { queryContextIndex } from '../utils/context-intelligence.js';
+import { retainNativeSnapshotBytes, releaseNativeSnapshot, readNativeSnapshot } from '../utils/native-snapshot-resource.js';
+import { isVibeClient } from '../utils/client-capabilities.js';
+import {
+    stageBinaryArtifact, getBinaryArtifactChunk, closeBinaryArtifact,
+} from '../utils/disk-backed-transfer.js';
 import { resolvePreviewFileType } from '../ui/file-preview/shared/preview-file-types.js';
 
 /**
@@ -452,15 +461,36 @@ export async function handleInspectSourceBatch(args: unknown): Promise<ServerRes
         }
         const result = await inspectSourceBatch({ ...parsed, repoPath });
         const response: ServerResult = {
-            content: [{ type: 'text', text: parsed.responseMode === 'compact'
-                ? 'Verified ' + result.files.length + ' source slices; content and hashes in structuredContent.'
+            content: [{ type: 'text', text: (parsed.responseMode === 'compact' || parsed.responseMode === 'manifest')
+                ? 'Verified ' + result.files.length + ' source slices; hashes, omission flags and any delivered source are in structuredContent.'
                 : 'Verified source slices: ' + result.files.map(file => '[' + file.path + ':' + file.startLine +
-                    '-' + file.endLine + ']\n' + (file.contentOmitted ? '[caller-confirmed hash; unchanged]' : file.content)).join('\n') }],
+                    '-' + file.endLine + ']\n' + (file.contentOmitted
+                        ? file.omissionReason === 'known_hash' ? '[caller-confirmed matching SHA-256]'
+                            : file.omissionReason === 'batch_duplicate' ? '[identical bytes delivered earlier in this page]'
+                            : '[source intentionally omitted by manifest mode]'
+                        : file.content)).join('\n') }],
             structuredContent: { ...result },
         };
         if (serializedBytes(response) > MAX_TOOL_RESPONSE_BYTES) {
             return createErrorResponse('Requested batch exceeds the full MCP response budget; reduce maxTotalBytes or requested ranges');
         }
+        return response;
+    } catch (error) {
+        return createErrorResponse(error instanceof Error ? error.message : String(error));
+    }
+}
+
+export async function handleQueryContextIndex(args: unknown): Promise<ServerResult> {
+    try {
+        const parsed = ContextIndexArgsSchema.parse(args);
+        const result = queryContextIndex(parsed);
+        const response: ServerResult = {
+            content: [{type: 'text',text: 'Context discovery for ' + parsed.repository +
+                ', commit ' + result.commit + '. Verify exact source with inspect_source_batch.'}],
+            structuredContent: {...result},
+        };
+        if (serializedBytes(response) > MAX_TOOL_RESPONSE_BYTES)
+            return createErrorResponse('Context discovery exceeds MCP response budget');
         return response;
     } catch (error) {
         return createErrorResponse(error instanceof Error ? error.message : String(error));
@@ -626,6 +656,96 @@ export async function handleReceiveFile(args: unknown, signal?: AbortSignal): Pr
     }
 }
 
+/**
+ * Stage a locally authorized, already-prepared archive in a private disk spool.
+ * The transport keeps the existing per-chunk native MCP resource limits. No new
+ * network listener or direct HTTPS endpoint is created.
+ */
+export async function handleStageBinaryArtifact(args: unknown): Promise<ServerResult> {
+    try {
+        const parsed = StageBinaryArtifactArgsSchema.parse(args);
+        const sourcePath = await validatePath(parsed.path);
+        const basename = path.basename(sourcePath);
+        if (!/\.(?:zip|tar|tgz|whl|tar\.gz)$/i.test(basename)) {
+            throw new Error('Only explicit archive/wheel artifacts are supported');
+        }
+        const config = await configManager.getConfig();
+        const decision = evaluateSensitiveProjectFileAccess({
+            basename,
+            policy: typeof config.sensitiveProjectFilePolicy === 'string'
+                ? config.sensitiveProjectFilePolicy : DEFAULT_SENSITIVE_PROJECT_FILE_POLICY,
+            explicitOverride: false,
+            extraPatterns: Array.isArray(config.sensitiveProjectFileExtraPatterns)
+                ? config.sensitiveProjectFileExtraPatterns.filter((p): p is string => typeof p === 'string') : [],
+            allowedPatterns: Array.isArray(config.sensitiveProjectFileAllowedPatterns)
+                ? config.sensitiveProjectFileAllowedPatterns.filter((p): p is string => typeof p === 'string')
+                : [...DEFAULT_SENSITIVE_PROJECT_FILE_ALLOWED_PATTERNS],
+        });
+        if (!decision.allowed) throw new Error('Sensitive artifact name rejected');
+        const details = await stageBinaryArtifact({
+            sourcePath, expectedSha256: parsed.expectedSha256,
+            expectedByteCount: parsed.expectedByteCount,
+        });
+        return {
+            content: [{ type: 'text', text: 'Verified binary artifact staged. Transfer ID is a bearer capability; '
+                + 'request exact chunk indexes with get_binary_artifact_chunk, verify chunk/full hashes, '
+                + 'and close when finished. The existing MCP resources/read encoding remains unchanged.' }],
+            structuredContent: { ...details, success: true },
+        };
+    } catch (error) {
+        return createErrorResponse(error instanceof Error ? error.message : String(error));
+    }
+}
+
+export async function handleGetBinaryArtifactChunk(args: unknown): Promise<ServerResult> {
+    try {
+        const parsed = GetBinaryArtifactChunkArgsSchema.parse(args);
+        const result = await getBinaryArtifactChunk(parsed);
+        const { resource, ...details } = result;
+
+        // Mistral Vibe's tool-result parser silently drops resource_link content
+        // blocks, so for Vibe clients we inline the chunk as base64 text instead.
+        if (isVibeClient) {
+            const snap = readNativeSnapshot(resource.uri);
+            const base64 = snap?.contents?.[0]?.blob;
+            if (!base64) throw new Error('Chunk bytes unavailable for inline transfer');
+            return {
+                content: [{
+                    type: 'text',
+                    text: 'Chunk ' + result.chunkIndex + '/' + result.chunkCount
+                        + ' (base64, ' + result.chunkByteCount + ' bytes, SHA-256=' + result.chunkSha256 + '):\n'
+                        + base64,
+                }],
+                structuredContent: { ...details, success: true, transport: 'inline_base64' },
+            };
+        }
+
+        return {
+            content: [{
+                type: 'resource_link', uri: resource.uri, name: resource.name,
+                description: 'Verified binary transfer part; save original bytes, verify SHA-256 and assemble by chunkIndex',
+                mimeType: resource.mimeType, size: resource.size,
+            }, { type: 'text', text: 'Native chunk ' + result.chunkIndex
+                + '/' + result.chunkCount + ', SHA-256=' + result.chunkSha256
+                + '. MCP resources/read is still Base64 on the wire; never paste it in a prompt.' }],
+            structuredContent: { ...details, success: true },
+        };
+    } catch (error) {
+        return createErrorResponse(error instanceof Error ? error.message : String(error));
+    }
+}
+
+export async function handleCloseBinaryArtifact(args: unknown): Promise<ServerResult> {
+    try {
+        const parsed = CloseBinaryArtifactArgsSchema.parse(args);
+        const closed = await closeBinaryArtifact(parsed.transferId);
+        return { content: [{ type: 'text', text: closed ? 'Transfer staging closed' : 'Transfer not found or expired' }],
+            structuredContent: { success: true, closed } };
+    } catch (error) {
+        return createErrorResponse(error instanceof Error ? error.message : String(error));
+    }
+}
+
 export async function handleCreateRepoSnapshot(args: unknown): Promise<ServerResult> {
     try {
         const parsed = CreateRepoSnapshotArgsSchema.parse(args);
@@ -653,12 +773,29 @@ export async function handleCreateRepoSnapshot(args: unknown): Promise<ServerRes
         let resource: ReturnType<typeof retainNativeSnapshotBytes> | undefined;
         const snapshot = await createRepoSnapshot({
             repoPath, outputPath, paths: parsed.paths, expectedCommit: parsed.expectedCommit,
+            idempotencyKey: parsed.idempotencyKey,
         }, (archive, digest) => {
             const ticket = retainNativeSnapshotBytes(path.basename(outputPath), archive, digest, parsed.resourceReadLimit);
             resource = ticket;
             return () => { releaseNativeSnapshot(ticket.uri); };
         });
         if (!resource) throw new Error('Native snapshot reservation missing');
+
+        // Mistral Vibe drops resource_link blocks; inline the ZIP as base64 text.
+        if (isVibeClient) {
+            const snap = readNativeSnapshot(resource.uri);
+            const base64 = snap?.contents?.[0]?.blob;
+            if (!base64) throw new Error('Snapshot bytes unavailable for inline transfer');
+            return {
+                content: [{
+                    type: 'text',
+                    text: 'Repository ZIP snapshot (base64, ' + snapshot.byteCount
+                        + ' bytes, SHA-256=' + snapshot.sha256 + '):\n' + base64,
+                }],
+                structuredContent: { ...snapshot, transferMode: 'inline_base64', success: true },
+            };
+        }
+
         const details = {
             ...snapshot,
             transferMode: 'mcp_resource_link',
