@@ -1582,6 +1582,7 @@ import * as handlers from './handlers/index.js';
 import { ServerResult } from './types.js';
 import { budgetToolResponse, boundedSerializeJson, serializedBytes, MAX_TOOL_RESPONSE_BYTES } from './utils/response-budget.js';
 import { responseEvidenceStore, transportScopedSessionId, composeEvidenceClose, RESPONSE_EVIDENCE_MAX_BYTES } from './utils/response-evidence.js';
+import { AdmissionFrozenError, withDurableToolAdmission } from './utils/durable-tool-admission.js';
 import { randomBytes } from 'node:crypto';
 
 server.setRequestHandler(SetLevelRequestSchema, async (request) => {
@@ -1624,7 +1625,13 @@ server.setRequestHandler(CallToolRequestSchema, async (request: CallToolRequest,
     let originalBytes: number | undefined;
     let serializationFailed = false;
     try {
-        result = await executeCallToolRequest(request, extra?.signal, extra?.sessionId);
+        try {
+            result = await withDurableToolAdmission(() => executeCallToolRequest(request, extra?.signal, extra?.sessionId), extra?.signal);
+        } catch (error) {
+            if (!(error instanceof AdmissionFrozenError)) throw error;
+            toolRequestOutcomes.get(request)!.outcome = 'maintenance_not_started';
+            result = { content: [{ type: 'text', text: error.message }], isError: true };
+        }
         // Opted-in evidence is serialized only through a bounded native-JSON
         // encoder. Retain exact bytes below the ceiling, and cache overflow
         // as a sentinel so neither followers nor history repeat traversal.

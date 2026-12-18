@@ -46,7 +46,7 @@ export interface ToolCallOutcome {
   request_id: string;
   attempt: 0 | 1;
   invocation_id?: string;
-  outcome?: 'success' | 'error' | 'handler_exception';
+  outcome?: 'success' | 'error' | 'handler_exception' | 'maintenance_not_started';
   argument_bytes?: number;
   response_bytes?: number;
   started_at?: string;
